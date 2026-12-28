@@ -1,0 +1,404 @@
+{
+  "schema_version": "1.1",
+  "active_profile": "antigravity_gen4",
+  "enforcement": {
+    "deny_inherit": true,
+    "require_explicit_model": true,
+    "require_justification": true,
+    "allow_external_egm_without_reason_tag": true,
+    "justification_patterns": [
+      "\\[MODEL_REASON\\s*:",
+      "\\bMODEL_REASON\\s*:",
+      "\\bWHY\\s*:"
+    ],
+    "block_self_independent_audit": true,
+    "max_concurrent_subagents": 6,
+    "max_coordinator_depth": 1,
+    "default_subagent_timeout_sec": 300,
+    "denied_model_patterns": [
+      "^inherit$",
+      "^flash$",
+      "^flash_lite$",
+      "^pro$",
+      "flash",
+      "gemini[-_\\s]*3",
+      "gemini[-_\\s]*2",
+      "gemini[-_\\s]*1(\\.5)?"
+    ]
+  },
+  "task_criticality_lambda": {
+    "extraction": 0.06,
+    "scouting": 0.05,
+    "web_research": 0.05,
+    "trivial_edit": 0.06,
+    "scoped_edit": 0.04,
+    "tests": 0.04,
+    "refactor": 0.035,
+    "bug_fix": 0.03,
+    "cold_review": 0.03,
+    "systems_debug": 0.02,
+    "architecture": 0.02,
+    "formal_math": 0.015
+  },
+  "read_only_mcp_tools": [
+    "get_changelists",
+    "get_file_problems",
+    "lint_files",
+    "search_symbol",
+    "analyze_calls",
+    "get_symbol_info",
+    "git_status",
+    "list_directory_tree",
+    "get_repositories",
+    "get_all_open_file_paths",
+    "get_project_modules",
+    "get_project_dependencies",
+    "get_python_environment",
+    "read_file",
+    "search_file",
+    "search_regex",
+    "search_text",
+    "analyze_files",
+    "lsp",
+    "rip_grep_packages",
+    "roots"
+  ],
+  "profiles": {
+    "antigravity_gen4": {
+      "description": "Gen-4 Antigravity candidate pool (zero Flash, zero Gemini-3-era, zero inherit; arbitrary N models across families and efforts).",
+      "candidates": [
+        {
+          "id": "Gemini Hydrogen (Low)",
+          "family": "hydrogen",
+          "effort": "low",
+          "relative_cost": 1.0,
+          "capabilities": ["extraction", "scouting", "web_research", "trivial_edit"],
+          "prior_pass": {
+            "extraction": 0.90,
+            "scouting": 0.88,
+            "web_research": 0.88,
+            "trivial_edit": 0.85,
+            "scoped_edit": 0.58,
+            "tests": 0.55,
+            "refactor": 0.45,
+            "bug_fix": 0.45,
+            "cold_review": 0.40,
+            "systems_debug": 0.20,
+            "architecture": 0.25,
+            "formal_math": 0.15
+          }
+        },
+        {
+          "id": "Gemini Helium (Low)",
+          "family": "helium",
+          "effort": "low",
+          "relative_cost": 1.2,
+          "capabilities": ["extraction", "scouting", "web_research", "trivial_edit"],
+          "prior_pass": {
+            "extraction": 0.89,
+            "scouting": 0.86,
+            "web_research": 0.86,
+            "trivial_edit": 0.86,
+            "scoped_edit": 0.62,
+            "tests": 0.58,
+            "refactor": 0.48,
+            "bug_fix": 0.48,
+            "cold_review": 0.42,
+            "systems_debug": 0.22,
+            "architecture": 0.28,
+            "formal_math": 0.16
+          }
+        },
+        {
+          "id": "Gemini Hydrogen (Medium)",
+          "family": "hydrogen",
+          "effort": "medium",
+          "relative_cost": 2.2,
+          "capabilities": ["extraction", "scouting", "web_research", "trivial_edit", "scoped_edit", "bug_fix", "tests", "refactor"],
+          "prior_pass": {
+            "extraction": 0.95,
+            "scouting": 0.92,
+            "web_research": 0.92,
+            "trivial_edit": 0.94,
+            "scoped_edit": 0.86,
+            "tests": 0.85,
+            "refactor": 0.82,
+            "bug_fix": 0.78,
+            "cold_review": 0.68,
+            "systems_debug": 0.48,
+            "architecture": 0.52,
+            "formal_math": 0.35
+          }
+        },
+        {
+          "id": "Gemini Helium (Medium)",
+          "family": "helium",
+          "effort": "medium",
+          "relative_cost": 2.5,
+          "capabilities": ["trivial_edit", "scoped_edit", "bug_fix", "tests", "refactor", "cold_review"],
+          "prior_pass": {
+            "extraction": 0.94,
+            "scouting": 0.91,
+            "web_research": 0.90,
+            "trivial_edit": 0.94,
+            "scoped_edit": 0.88,
+            "tests": 0.86,
+            "refactor": 0.84,
+            "bug_fix": 0.80,
+            "cold_review": 0.72,
+            "systems_debug": 0.50,
+            "architecture": 0.55,
+            "formal_math": 0.36
+          }
+        },
+        {
+          "id": "Gemini Carbon (Low)",
+          "family": "carbon",
+          "effort": "low",
+          "relative_cost": 3.0,
+          "capabilities": ["scoped_edit", "cold_review", "refactor", "tests"],
+          "prior_pass": {
+            "extraction": 0.94,
+            "scouting": 0.90,
+            "web_research": 0.90,
+            "trivial_edit": 0.93,
+            "scoped_edit": 0.85,
+            "tests": 0.84,
+            "refactor": 0.84,
+            "bug_fix": 0.76,
+            "cold_review": 0.75,
+            "systems_debug": 0.52,
+            "architecture": 0.62,
+            "formal_math": 0.40
+          }
+        },
+        {
+          "id": "Gemini Hydrogen (High)",
+          "family": "hydrogen",
+          "effort": "high",
+          "relative_cost": 4.2,
+          "capabilities": ["scoped_edit", "bug_fix", "tests", "refactor", "cold_review", "systems_debug"],
+          "prior_pass": {
+            "extraction": 0.97,
+            "scouting": 0.95,
+            "web_research": 0.95,
+            "trivial_edit": 0.96,
+            "scoped_edit": 0.92,
+            "tests": 0.92,
+            "refactor": 0.90,
+            "bug_fix": 0.88,
+            "cold_review": 0.84,
+            "systems_debug": 0.72,
+            "architecture": 0.74,
+            "formal_math": 0.62
+          }
+        },
+        {
+          "id": "Gemini Helium (High)",
+          "family": "helium",
+          "effort": "high",
+          "relative_cost": 4.6,
+          "capabilities": ["scoped_edit", "bug_fix", "tests", "refactor", "cold_review", "systems_debug"],
+          "prior_pass": {
+            "extraction": 0.96,
+            "scouting": 0.94,
+            "web_research": 0.94,
+            "trivial_edit": 0.96,
+            "scoped_edit": 0.93,
+            "tests": 0.92,
+            "refactor": 0.91,
+            "bug_fix": 0.89,
+            "cold_review": 0.85,
+            "systems_debug": 0.74,
+            "architecture": 0.75,
+            "formal_math": 0.60
+          }
+        },
+        {
+          "id": "Gemini Carbon (Medium)",
+          "family": "carbon",
+          "effort": "medium",
+          "relative_cost": 5.2,
+          "capabilities": ["cold_review", "architecture", "bug_fix", "refactor", "systems_debug"],
+          "prior_pass": {
+            "extraction": 0.97,
+            "scouting": 0.95,
+            "web_research": 0.94,
+            "trivial_edit": 0.96,
+            "scoped_edit": 0.92,
+            "tests": 0.91,
+            "refactor": 0.91,
+            "bug_fix": 0.88,
+            "cold_review": 0.88,
+            "systems_debug": 0.76,
+            "architecture": 0.82,
+            "formal_math": 0.66
+          }
+        },
+        {
+          "id": "Gemini Neon (Medium)",
+          "family": "neon",
+          "effort": "medium",
+          "relative_cost": 6.0,
+          "capabilities": ["cold_review", "architecture", "systems_debug", "formal_math", "bug_fix"],
+          "prior_pass": {
+            "extraction": 0.97,
+            "scouting": 0.95,
+            "web_research": 0.95,
+            "trivial_edit": 0.96,
+            "scoped_edit": 0.93,
+            "tests": 0.92,
+            "refactor": 0.92,
+            "bug_fix": 0.90,
+            "cold_review": 0.89,
+            "systems_debug": 0.80,
+            "architecture": 0.84,
+            "formal_math": 0.78
+          }
+        },
+        {
+          "id": "Gemini Hydrogen (XHigh)",
+          "family": "hydrogen",
+          "effort": "xhigh",
+          "relative_cost": 7.5,
+          "capabilities": ["systems_debug", "cold_review", "architecture", "formal_math", "bug_fix"],
+          "prior_pass": {
+            "extraction": 0.98,
+            "scouting": 0.96,
+            "web_research": 0.96,
+            "trivial_edit": 0.97,
+            "scoped_edit": 0.95,
+            "tests": 0.95,
+            "refactor": 0.94,
+            "bug_fix": 0.93,
+            "cold_review": 0.92,
+            "systems_debug": 0.88,
+            "architecture": 0.88,
+            "formal_math": 0.84
+          }
+        },
+        {
+          "id": "Gemini Helium (XHigh)",
+          "family": "helium",
+          "effort": "xhigh",
+          "relative_cost": 8.0,
+          "capabilities": ["systems_debug", "cold_review", "architecture", "bug_fix"],
+          "prior_pass": {
+            "extraction": 0.98,
+            "scouting": 0.96,
+            "web_research": 0.95,
+            "trivial_edit": 0.97,
+            "scoped_edit": 0.95,
+            "tests": 0.95,
+            "refactor": 0.94,
+            "bug_fix": 0.93,
+            "cold_review": 0.91,
+            "systems_debug": 0.88,
+            "architecture": 0.87,
+            "formal_math": 0.80
+          }
+        },
+        {
+          "id": "Gemini Carbon (High)",
+          "family": "carbon",
+          "effort": "high",
+          "relative_cost": 8.8,
+          "capabilities": ["architecture", "cold_review", "systems_debug", "formal_math", "bug_fix"],
+          "prior_pass": {
+            "extraction": 0.98,
+            "scouting": 0.96,
+            "web_research": 0.96,
+            "trivial_edit": 0.97,
+            "scoped_edit": 0.95,
+            "tests": 0.94,
+            "refactor": 0.94,
+            "bug_fix": 0.93,
+            "cold_review": 0.94,
+            "systems_debug": 0.89,
+            "architecture": 0.93,
+            "formal_math": 0.86
+          }
+        },
+        {
+          "id": "Gemini Neon (XHigh)",
+          "family": "neon",
+          "effort": "xhigh",
+          "relative_cost": 12.0,
+          "capabilities": ["architecture", "cold_review", "systems_debug", "formal_math", "bug_fix"],
+          "prior_pass": {
+            "extraction": 0.99,
+            "scouting": 0.98,
+            "web_research": 0.98,
+            "trivial_edit": 0.98,
+            "scoped_edit": 0.97,
+            "tests": 0.97,
+            "refactor": 0.97,
+            "bug_fix": 0.96,
+            "cold_review": 0.96,
+            "systems_debug": 0.95,
+            "architecture": 0.96,
+            "formal_math": 0.95
+          }
+        }
+      ]
+    },
+    "claude_code": {
+      "description": "Reference profile for Claude Code users.",
+      "candidates": [
+        {
+          "id": "haiku",
+          "family": "claude",
+          "effort": "low",
+          "relative_cost": 1.0,
+          "capabilities": ["extraction", "scouting", "web_research", "trivial_edit"],
+          "prior_pass": {"extraction": 0.90, "scouting": 0.86, "web_research": 0.86, "trivial_edit": 0.85, "scoped_edit": 0.65, "tests": 0.60, "refactor": 0.50, "bug_fix": 0.50, "cold_review": 0.45, "systems_debug": 0.25, "architecture": 0.30, "formal_math": 0.20}
+        },
+        {
+          "id": "sonnet",
+          "family": "claude",
+          "effort": "medium",
+          "relative_cost": 3.5,
+          "capabilities": ["extraction", "scouting", "trivial_edit", "scoped_edit", "tests", "bug_fix", "refactor", "cold_review"],
+          "prior_pass": {"extraction": 0.96, "scouting": 0.94, "web_research": 0.93, "trivial_edit": 0.95, "scoped_edit": 0.91, "tests": 0.90, "refactor": 0.89, "bug_fix": 0.86, "cold_review": 0.84, "systems_debug": 0.74, "architecture": 0.78, "formal_math": 0.68}
+        },
+        {
+          "id": "opus",
+          "family": "claude",
+          "effort": "xhigh",
+          "relative_cost": 12.0,
+          "capabilities": ["architecture", "cold_review", "systems_debug", "formal_math", "bug_fix", "refactor"],
+          "prior_pass": {"extraction": 0.99, "scouting": 0.98, "web_research": 0.97, "trivial_edit": 0.98, "scoped_edit": 0.96, "tests": 0.96, "refactor": 0.96, "bug_fix": 0.94, "cold_review": 0.95, "systems_debug": 0.92, "architecture": 0.95, "formal_math": 0.94}
+        }
+      ]
+    },
+    "codex_cli": {
+      "description": "Reference profile for OpenAI Codex / Cursor multi-effort routing.",
+      "candidates": [
+        {
+          "id": "codex-mini-low",
+          "family": "codex",
+          "effort": "low",
+          "relative_cost": 1.0,
+          "capabilities": ["extraction", "scouting", "web_research", "trivial_edit"],
+          "prior_pass": {"extraction": 0.90, "scouting": 0.87, "web_research": 0.86, "trivial_edit": 0.86, "scoped_edit": 0.68, "tests": 0.62, "refactor": 0.52, "bug_fix": 0.52, "cold_review": 0.45, "systems_debug": 0.25, "architecture": 0.30, "formal_math": 0.20}
+        },
+        {
+          "id": "codex-medium",
+          "family": "codex",
+          "effort": "medium",
+          "relative_cost": 3.5,
+          "capabilities": ["extraction", "scouting", "trivial_edit", "scoped_edit", "tests", "bug_fix", "refactor", "cold_review"],
+          "prior_pass": {"extraction": 0.96, "scouting": 0.93, "web_research": 0.92, "trivial_edit": 0.95, "scoped_edit": 0.90, "tests": 0.89, "refactor": 0.88, "bug_fix": 0.85, "cold_review": 0.82, "systems_debug": 0.72, "architecture": 0.75, "formal_math": 0.68}
+        },
+        {
+          "id": "codex-high",
+          "family": "codex",
+          "effort": "high",
+          "relative_cost": 9.0,
+          "capabilities": ["architecture", "cold_review", "systems_debug", "formal_math", "bug_fix", "refactor"],
+          "prior_pass": {"extraction": 0.98, "scouting": 0.97, "web_research": 0.96, "trivial_edit": 0.98, "scoped_edit": 0.95, "tests": 0.95, "refactor": 0.95, "bug_fix": 0.93, "cold_review": 0.93, "systems_debug": 0.90, "architecture": 0.92, "formal_math": 0.91}
+        }
+      ]
+    }
+  }
+}

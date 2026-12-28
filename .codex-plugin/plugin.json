@@ -1,0 +1,9 @@
+{
+  "name": "epistemic-harness",
+  "version": "0.4.1",
+  "author": {
+    "name": "Siddhesh Sinha"
+  },
+  "description": "Two-Mode In-House Build vs. Cleanroom Public Ship harness with .epistemic/ external memory, Analogy De-Literalization, adaptive N-model Pareto allocation, IDE MCP/Git changelist ledgers, and Power-of-10 orchestration safety.",
+  "skills": "./skills"
+}

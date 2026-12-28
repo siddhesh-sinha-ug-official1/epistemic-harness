@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.2",
+  "max_l1_entries": 64,
+  "max_l1_bytes": 24000,
+  "entries": [],
+  "negative_results": []
+}

@@ -1,0 +1,13 @@
+{
+  "name": "epistemic-harness",
+  "version": "0.4.1",
+  "description": "Grounded external memory (.epistemic/ L1 Atlas + ALCOA+ decisions), Analogy De-Literalization, generalized N-model Pareto capability allocation with IDE MCP changelists, Two-Mode In-House Build vs. Cleanroom Public Ship isolation, and NASA JPL Power-of-10 orchestration safety.",
+  "author": {
+    "name": "Siddhesh Sinha"
+  },
+  "skills": "./skills",
+  "agents": [
+    "./.claude-plugin/agents/epistemic-librarian.md"
+  ],
+  "hooks": "./.claude-plugin/hooks/hooks.json"
+}

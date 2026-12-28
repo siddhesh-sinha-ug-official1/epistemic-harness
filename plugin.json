@@ -1,0 +1,14 @@
+{
+  "name": "epistemic-harness",
+  "displayName": "Epistemic Harness",
+  "version": "0.4.1",
+  "author": "Siddhesh Sinha",
+  "homepage": "https://github.com/siddhesh-sinha-ug-official1/epistemic-harness",
+  "repository": "https://github.com/siddhesh-sinha-ug-official1/epistemic-harness",
+  "description": "Grounded external memory (L1 Atlas + ALCOA+ decision notebooks), analogy-aware Backbrief verification, generalized N-model Pareto capability allocation with IDE MCP changelists, Two-Mode In-House Build vs. Cleanroom Public Ship isolation, and NASA JPL Power-of-10 orchestration safety.",
+  "suggestedPrompts": [
+    "Initialize an Epistemic Vault in this workspace and index our core architecture constraints.",
+    "Use in-house-build mode to calibrate model allocation, connect IDE MCP changelists, and build a verified vertical slice.",
+    "Run cleanroom-ship mode in a fresh release chat to audit privacy, licenses, ASTs, and cold-checkout readiness before pushing to GitHub."
+  ]
+}

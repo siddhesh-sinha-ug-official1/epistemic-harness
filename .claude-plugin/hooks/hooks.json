@@ -1,0 +1,61 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_session_start.py\" || python3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_session_start.py\" || py -3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_session_start.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_pre_invocation.py\" || python3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_pre_invocation.py\" || py -3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_pre_invocation.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|Task|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_pre_tool_use.py\" || python3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_pre_tool_use.py\" || py -3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_pre_tool_use.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_post_tool_use.py\" || python3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_post_tool_use.py\" || py -3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_post_tool_use.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_stop_verify.py\" || python3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_stop_verify.py\" || py -3 -B \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_stop_verify.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

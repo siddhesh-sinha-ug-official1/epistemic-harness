@@ -1,0 +1,20 @@
+{
+  "name": "epistemic-harness",
+  "interface": {
+    "displayName": "Epistemic Harness"
+  },
+  "plugins": [
+    {
+      "name": "epistemic-harness",
+      "source": {
+        "source": "local",
+        "path": "."
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

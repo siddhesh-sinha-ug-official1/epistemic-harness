@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "Epistemic Harness"
+message: "If you use or adapt Epistemic Harness in academic or open-source work, please cite this repository."
+type: software
+version: "0.4.1"
+date-released: "2026-12-28"
+authors:
+  - given-names: "Siddhesh"
+    family-names: "Sinha"
+    alias: "siddhesh-sinha-ug-official1"
+    email: "siddhesh.sinha.ug.official1@gmail.com"
+license: AGPL-3.0-only
+repository-code: "https://github.com/siddhesh-sinha-ug-official1/epistemic-harness"
+keywords:
+  - agent-harness
+  - epistemic-grounding
+  - model-routing
+  - lifecycle-hooks
+  - multi-agent-safety

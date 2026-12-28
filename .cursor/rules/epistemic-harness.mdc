@@ -1,0 +1,10 @@
+---
+description: Epistemic Harness core operational rules for Cursor (reads shared rules/AGENTS.md and Python CLIs without duplicating skill text).
+alwaysApply: true
+---
+
+Follow the shared operational contract in `rules/AGENTS.md` (at the plugin or repository root):
+1. Verify non-trivial API/paper/repo facts against primary sources; flag `PRIOR` vs. `VERBATIM EVIDENCE` tensions explicitly; classify audited items into `VERIFIED_THEOREM`, `VALID_SPEC_OR_DEFINITION`, `REFUTED_CLAIM`, or `OPEN_FRONTIER`.
+2. De-literalize cross-domain analogies during Backbrief intake: separate Hard Constraints from Extracted Structural Principles and explore idiomatic target-domain designs before proposing a plan.
+3. Offload symbol lookup, static inspections, and diff isolation to 0-token tools / IDE MCP (`changelist_ledger.py`) before spending LLM tokens; allocate models via `scripts/model_allocator.py` (never inherit expensive models onto menial extraction tasks; canary-calibrate batches and lock the cheapest equivalent verified model).
+4. Separate private prototyping (`skills/in-house-build/SKILL.md`) from final public GitHub release (`skills/cleanroom-ship/SKILL.md` in a fresh chat gated by `scripts/cleanroom_audit.py`).
