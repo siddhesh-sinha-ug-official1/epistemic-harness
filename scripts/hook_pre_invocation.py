@@ -13,6 +13,7 @@ from hook_session_start import build_single_vault_boot_summary
 from session_state import (
     STATE_APPROVED,
     classify_model_tier,
+    discover_active_project_roots,
     discover_all_vault_workspaces,
     evaluate_user_turn_transition,
     format_pre_invocation_response,
@@ -25,6 +26,7 @@ from session_state import (
     resolve_session_file,
     sanitize_untrusted_summary,
     save_session_state,
+    update_session_state,
     utc_now_iso,
 )
 from vault_cli import lookup_atlas
@@ -69,9 +71,45 @@ def _select_turn_workspaces(
     return selected if selected else workspaces[:3]
 
 
+def _flush_mid_turn_alerts(payload: dict) -> dict:
+    conv_id = str(payload.get("conversationId") or "")
+    pre_sfile = resolve_session_file(payload, None)
+    if pre_sfile is None:
+        ws_list = discover_all_vault_workspaces(payload)
+        pre_sfile = resolve_session_file(payload, ws_list[0]) if ws_list else resolve_session_file(payload, None, allow_temp_fallback=True)
+    if pre_sfile is None or not pre_sfile.is_file():
+        return {}
+    pre_state = load_session_state(pre_sfile, conv_id)
+    if not pre_state.get("pending_alerts") and pre_state.get("vault_roots"):
+        ws_bound = discover_all_vault_workspaces(payload, state=pre_state)
+        alt_sfile = resolve_session_file(payload, ws_bound[0]) if ws_bound else None
+        if alt_sfile is not None and alt_sfile.is_file():
+            pre_sfile = alt_sfile
+            pre_state = load_session_state(pre_sfile, conv_id)
+    if not pre_state.get("pending_alerts"):
+        return {}
+    popped: list[dict] = []
+
+    def _pop(st: dict) -> None:
+        nonlocal popped
+        popped = list(st.get("pending_alerts") or [])
+        st["pending_alerts"] = []
+
+    update_session_state(pre_sfile, conv_id, _pop)
+    if not popped:
+        return {}
+    lines = ["[EPISTEMIC_MID_TURN_ALERT]"]
+    for item in popped[:4]:
+        code = sanitize_untrusted_summary(str(item.get("code") or "ALERT"), max_len=48)
+        msg = sanitize_untrusted_summary(str(item.get("message") or ""), max_len=280)
+        lines.append(f"- [{code}] {msg}")
+    out = "\n".join(lines)[:1200]
+    return {"injectSteps": [{"systemMessage": {"systemMessage": out}}], "terminationBehavior": ""}
+
+
 def handle_pre_invocation(payload: dict) -> dict:
     if int(payload.get("invocationNum", 0)) != 0:
-        return {}
+        return _flush_mid_turn_alerts(payload)
 
     conv_id = str(payload.get("conversationId") or "")
     user_input = str(payload.get("lastUserInput") or "").strip()
@@ -82,7 +120,34 @@ def handle_pre_invocation(payload: dict) -> dict:
     workspaces = discover_all_vault_workspaces(payload, state=pre_state)
 
     if not workspaces and not ref_chats:
-        return {}
+        nv_sfile = pre_sfile or resolve_session_file(payload, None, allow_temp_fallback=True)
+        nv_state = load_session_state(nv_sfile, conv_id)
+        non_vault_roots = [str(p) for p in (nv_state.get("non_vault_project_roots") or [])]
+        if not non_vault_roots:
+            non_vault_roots = [p.as_posix() for p in discover_active_project_roots(payload)]
+        if not non_vault_roots:
+            return {}
+        init_steps = payload.get("initialNumSteps")
+        step_int = int(init_steps) if isinstance(init_steps, int) else None
+        state, is_new_turn = evaluate_user_turn_transition(nv_state, user_input, initial_num_steps=step_int, active_workspaces=None)
+        if not is_new_turn:
+            return {}
+        warn_lines: list[str] = []
+        warned = list(state.get("session_ide_warned") or [])
+        cache = state.get("ide_probe_cache") or {}
+        for rk in non_vault_roots[:2]:
+            for st in ((cache.get(rk) or {}).get("ide_statuses") or []):
+                status = str(st.get("status") or "")
+                wkey = f"{rk}::{st.get('ide_key')}::{status}"
+                if status in {"WRONG_PROJECT_OPEN", "IDLE_AT_HOME", "IDE_MCP_DISABLED"} and wkey not in warned:
+                    warned.append(wkey)
+                    warn_lines.append(f"- {st.get('preferred_mcp')} [{status}]: {st.get('recommended_action')}")
+        state["session_ide_warned"] = warned
+        save_session_state(nv_sfile, state)
+        if not warn_lines:
+            return {}
+        msg = "[EPISTEMIC_IDE_REMINDER] Resolve IDE MCP mounting before raw fallbacks:\n" + "\n".join(warn_lines[:3])
+        return {"injectSteps": [{"systemMessage": {"systemMessage": msg[:900]}}], "terminationBehavior": ""}
 
     sfile = pre_sfile or (resolve_session_file(payload, workspaces[0]) if workspaces else None)
     state = pre_state if sfile == pre_sfile else load_session_state(sfile, conv_id)
@@ -105,6 +170,8 @@ def handle_pre_invocation(payload: dict) -> dict:
 
     init_steps = payload.get("initialNumSteps")
     step_int = int(init_steps) if isinstance(init_steps, int) else None
+    prev_presence = str(state.get("presence_mode") or "INTERACTIVE")
+    prev_statuses = {ws.resolve().as_posix(): get_vault_scope(state, ws)["status"] for ws in workspaces}
     state, is_new_turn = evaluate_user_turn_transition(
         state,
         user_input,
@@ -113,6 +180,7 @@ def handle_pre_invocation(payload: dict) -> dict:
     )
     if not is_new_turn:
         return {}
+    presence_changed = str(state.get("presence_mode") or "INTERACTIVE") != prev_presence
 
     turn_workspaces = _select_turn_workspaces(workspaces, user_input, ref_chats)
     for ws in turn_workspaces[:3]:
@@ -204,19 +272,38 @@ def handle_pre_invocation(payload: dict) -> dict:
     primary_ws = turn_workspaces[0]
     pscope = get_vault_scope(state, primary_ws)
 
-    if (not state.get("read_do_injected") or tier == "GUIDED") and not newly_booted_any:
+    status_changed = pscope["status"] != prev_statuses.get(primary_ws.resolve().as_posix())
+    if (not state.get("read_do_injected") or tier == "GUIDED" or presence_changed or status_changed) and not newly_booted_any:
         state["read_do_injected"] = True
+        presence = str(state.get("presence_mode") or "INTERACTIVE")
         if pscope["status"] == STATE_APPROVED:
+            if presence == "OVERNIGHT":
+                parts.append(
+                    f"[EPISTEMIC_TURN app={primary_ws.name} status=APPROVED presence=OVERNIGHT scope={pscope['allowed_globs']} tier={tier}] "
+                    f"Popup-free execution unlocked. Adapt autonomously to new empirical findings on reversible workspace changes "
+                    f"(verify with tests/linters, record trade-offs in decisions/); defer only irreversible or ambiguous forks to a "
+                    f"batched Morning Checkpoint in .epistemic/active_state.md and finish all other safe milestones."
+                )
+            else:
+                parts.append(
+                    f"[EPISTEMIC_TURN app={primary_ws.name} status=APPROVED presence=INTERACTIVE scope={pscope['allowed_globs']} tier={tier}] "
+                    f"Popup-free execution unlocked. Adapt cleanly when new empirical data shifts steps beyond initial globs "
+                    f"(logged silently for your Checkpoint); batch non-obvious trade-offs into one consolidated Checkpoint."
+                )
+        elif presence == "OVERNIGHT":
             parts.append(
-                f"[EPISTEMIC_TURN app={primary_ws.name} status=APPROVED scope={pscope['allowed_globs']} tier={tier}] "
-                f"Mutations inside approved scope are unlocked; propose a new Backbrief only if expanding scope or switching apps."
+                f"[EPISTEMIC_TURN app={primary_ws.name} status={pscope['status']} presence=OVERNIGHT tier={tier}] "
+                f"Run read-only recon and closed-off <artifact>/scratch/ sandbox probes first, then FRONT-LOAD all high-impact "
+                f"questions (stopping rules, fallback policy, irreversible boundaries) in ONE upfront Roadmap "
+                f"(`python \"{cli_path}\" propose-backbrief --root \"{primary_ws.as_posix()}\" --conversation-id \"{conv_id}\" --mode overnight --summary \"...\" --paths \"glob\"` + ask_question). "
+                f"Once approved once, execution runs 100% popup-free."
             )
         else:
             parts.append(
-                f"[EPISTEMIC_TURN app={primary_ws.name} status={pscope['status']} tier={tier}] "
-                f"Before mutating files outside .epistemic/, run read-only checks, register Backbrief via "
+                f"[EPISTEMIC_TURN app={primary_ws.name} status={pscope['status']} presence=INTERACTIVE tier={tier}] "
+                f"Run read-only recon and closed-off <artifact>/scratch/ sandbox probes first, then propose ONE concise Roadmap via "
                 f"`python \"{cli_path}\" propose-backbrief --root \"{primary_ws.as_posix()}\" --conversation-id \"{conv_id}\" --summary \"...\" --paths \"glob\"` "
-                f"(or ask_question), and wait for user approval."
+                f"(or plan artifact). Once approved once, all workspace edits, commands, workflows, and MCP tools run popup-free."
             )
     elif pscope["status"] != STATE_APPROVED and delta_lines and not newly_booted_any:
         parts.append(f"[EPISTEMIC_TURN app={primary_ws.name} status={pscope['status']}]")

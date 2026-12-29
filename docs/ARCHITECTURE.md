@@ -1,4 +1,4 @@
-# Epistemic Harness Architecture (`v0.4.1`)
+# Epistemic Harness Architecture (`v0.5.0`)
 
 `epistemic-harness` is a zero-dependency Python 3.10+ multi-harness plugin and verification toolkit that pairs grounded workspace memory with scope-bound lifecycle gates, policy-driven model allocation, IDE MCP changelist isolation, NASA JPL Power-of-10 orchestration checks, and cleanroom public-release auditing.
 
@@ -34,11 +34,11 @@ flowchart TD
 
 ### 1. Lifecycle Hooks & Dual-Dialect Adapter (`scripts/hook_*.py`, `scripts/session_state.py`)
 - **`hooks.json`** (Antigravity) and **`.claude-plugin/hooks/hooks.json`** (Claude Code) share the same Python entrypoints via `normalize_hook_payload` and `format_pre_tool_response` in `session_state.py`, invoking `python -B ... || python3 -B ... || py -3 -B ...` for cross-OS portability.
-- **`SessionStart`** never auto-creates `.epistemic/`; when an opted-in vault exists it injects a compact L1 Atlas directory (or multi-vault index when multiple workspaces are open).
-- **`PreInvocation`** runs on turn entry, deduplicates injected atlas handles per session inside `<untrusted_vault_entry>` tags, redacts secrets before prompt logging, and supports `O(1)` cross-chat UUID vault resolution.
-- **`PreToolUse`** enforces model allocation policy, NASA JPL Power-of-10 AST validation on `run_workflow` and Python orchestration scripts, `runtime/` write denial, immutable `raw/` overwrite protection, and Backbrief scope gating (`force_ask`) while allowing read-only discovery, bookkeeping CLIs, and read-only verification commands (`SAFE_VERIFY_CMD_RE`).
-- **`PostToolUse`** promotes approved Backbrief scopes without widening narrow globs and tracks mutated files per turn.
-- **`Stop`** performs single-shot vault linting and milestone documentation checks when idle, halting cleanly when continuation or non-idle guards apply.
+- **`SessionStart`** boots `.epistemic/` vaults with a compact L1 Atlas directory **and** boots uninitialized multi-file repositories with `[EPISTEMIC_WORKSPACE_BOOT]` plus live `<ide_mcp_status>` (distinguishing real mounted roots from JetBrains `*Home` placeholders and surfacing `flutter_dart-mcp-server` dynamic `roots`). Empty and trivial 1–2 file scratch dirs return `{}`.
+- **`PreInvocation`** runs on turn entry (supporting both vault and non-vault multi-file repos, detecting `INTERACTIVE` vs `OVERNIGHT` presence cues, deduplicating `<untrusted_vault_entry>` handles, redacting secrets, and resolving chat-UUID hops) **and** flushes queued mid-turn `[EPISTEMIC_MID_TURN_ALERT]` diagnostics on `invocationNum > 0`.
+- **`PreToolUse`** enforces model allocation policy on both `invoke_subagent` and `swarm(action="add")` (atomic `VaultLock` spawn counter), P10 AST validation on `run_workflow`, Python CLI scripts, and `.py` `write_file`/`edit_file` mutations (with transitive `base_dir`), queues `[ALLOCATOR_COST_ALERT]` for expensive models on cheap tasks, denies destructive `.epistemic/` tampering (including mutating MCP file calls), allows closed-off `<artifactDirectoryPath>/scratch/` probe scripts and single-JVM `ide_workspace.py mount`/`release` while keeping `setup-jetbrains --apply` strictly on `force_ask`, and enforces a single upfront Roadmap approval (after which edits, `run_command`, `run_workflow`, MCP tools, and compliant subagents execute popup-free unless opt-in `--strict` / `strict_glob_fence` is set).
+- **`PostToolUse`** runs under a short `.session_lock` to track raw code reads, shell search/analyze loops, JetBrains/Dart MCP calls and errors, adaptive path expansions (`adaptive_expansions`), auto-record empirical subagent pass/fail outcomes into `calibration_store.json`, check edited orchestration `.py` files, and queue deduplicated anti-fallback alerts (`IDE_MCP_AVOIDANCE_DETECTED`, `SHELL_BYPASS_DETECTED`, `IDE_MCP_ERROR_NO_SILENT_FALLBACK`, `CHANGELIST_UNISOLATED`).
+- **`Stop`** performs single-shot vault linting, shift-handoff checks, unresolved IDE MCP failure surfacing, and uninitialized multi-file repo mutation reminders when idle.
 
 ### 2. JSONC L1/L2 Vault & ALCOA+ Verbatim Linter (`scripts/vault_cli.py`, `scripts/vault_lint.py`)
 - `.epistemic/atlas.json` uses JSONC-tolerant parsing (`//`, `#`, block comments, and trailing commas), capped at `64` active L1 entries and `24,000` bytes (`vault_template/atlas.json`).
@@ -52,12 +52,10 @@ flowchart TD
 - Supports online Bayesian calibration (`eval/calibration_store.json`), small-chunk canary probing (`canary`), one-off net-utility routing (`route`), Pareto frontier pruning (`pareto`), sandbox-verified Failure Packets, clean-slate rollback escalation (`escalate`), and diminishing-returns stopping.
 - `eval/benchmark_allocator.py` validates policy blocks, canary lock-in, and escalation/stopping deterministically; `eval/score_traces.py` scores native JSONL transcripts and tagged web transcripts.
 
-### 4. 3-Tier IDE MCP & Snapshot Changelist Bridge (`scripts/changelist_ledger.py`)
-- `detect` probes local MCP configurations and CLI binaries to classify the active environment into:
-  - **`LEVEL_1_JETBRAINS_NATIVE_CHANGELIST`**: Live JetBrains MCP exposing native `create_changelist`/`get_changelists` plus PSI tools (`search_symbol`, `analyze_calls`, `get_file_problems`) and Router-only `execute_tool`.
-  - **`LEVEL_2_IDE_PSI_WITH_LEDGER`**: Live IDE MCP PSI tools (such as `flutter_dart-mcp-server`) paired with local ledger snapshots.
-  - **`LEVEL_3_CLI_GIT_SNAPSHOT_LEDGER`**: Headless CLI environments backed by baseline file snapshots, `git`, and local linters.
-- `begin`, `record`, and `rollback` maintain per-task change isolation and instant clean-slate revert on verifier failure, rejecting path-traversal targets.
+### 4. Live Multi-Project IDE MCP Pooling, Changelist Bridge & Harness Audit (`scripts/ide_workspace.py`, `scripts/changelist_ledger.py`, `scripts/harness_audit.py`)
+- `ide_workspace.py` detects polyglot sub-roots (`Cargo.toml`, `pubspec.yaml`, `pyproject.toml`, `pom.xml`), probes loopback JetBrains 2026.3 MCP servers via `initialize` + `get_repositories` to split real mounted projects from `*Home` placeholders (`PyCharmHome`, `RustRoverHome`, `IntelliJIdeaHome`), reports `MOUNTED` / `DART_DYNAMIC_ROOT` / `WRONG_PROJECT_OPEN` / `IDLE_AT_HOME` / `IDE_MCP_DISABLED` / `IDE_OFFLINE`, manages single-JVM conversation leases (`mount`/`release` with polite non-last `WM_CLOSE`), and supplies dry-run-first `setup-jetbrains` (with `.bak` backups before `--apply`).
+- `changelist_ledger.py detect` preserves all 3 fallback tiers (`LEVEL_1_JETBRAINS_NATIVE_CHANGELIST`, `LEVEL_2_IDE_PSI_WITH_LEDGER`, `LEVEL_3_CLI_GIT_SNAPSHOT_LEDGER`) while embedding `workspace_ide_status` when `--root` is supplied.
+- `harness_audit.py` inspects `transcript.jsonl` files for zero-token hook/MCP/allocator/changelist compliance and silent-fallback gap detection.
 
 ### 5. NASA JPL Power-of-10 AST Linter & SDK Runner (`scripts/p10_orchestration_lint.py`, `orchestration/safe_agy_runner.py`)
 - `p10_orchestration_lint.py` audits `run_workflow` scripts and transitive local imports of `google.antigravity` orchestration code across eight rules: `P10-R1` (no recursion), `P10-R2` (bounded loops), `P10-R3` (compile-time budget ceilings), `P10-R4` (bounded fan-out and subagent depth), `P10-R5` (function size and assertion density), `P10-R6` (safe cancellation unwinding), `P10-R7` (await, return, schema, and `stop_reason` checks), and `P10-R8` (no dynamic exec and least privilege).

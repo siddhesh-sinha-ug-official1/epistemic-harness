@@ -139,7 +139,7 @@ def detect_ide_capabilities(home_dir: Path | None = None, workspace_root: Path |
     else:
         level = "LEVEL_3_CLI_GIT_SNAPSHOT_LEDGER"
 
-    return {
+    out = {
         "capability_level": level,
         "mcp_servers": servers,
         "local_clis": present_clis,
@@ -150,6 +150,14 @@ def detect_ide_capabilities(home_dir: Path | None = None, workspace_root: Path |
             else "Use live PSI/LSP MCP tools if available plus changelist_ledger.py snapshot/git isolation and local 0-token linters."
         ),
     }
+    if workspace_root is not None:
+        try:
+            from ide_workspace import inspect_workspace_ides
+
+            out["workspace_ide_status"] = inspect_workspace_ides(workspace_root, home_dir=home)
+        except Exception as exc:
+            out["workspace_ide_status"] = {"error": str(exc)[:160]}
+    return out
 
 
 def _ledger_dir(root: Path) -> Path:

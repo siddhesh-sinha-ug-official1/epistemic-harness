@@ -405,22 +405,42 @@ def propose_backbrief(
     summary: str,
     paths: list[str],
     artifact_dir: str | None = None,
+    strict: bool = False,
+    mode: str = "",
 ) -> dict[str, Any]:
     """Record a proposed per-vault Backbrief (NEVER sets APPROVED; only user turn or PostToolUse may approve)."""
     import os
+
+    from session_state import PRESENCE_INTERACTIVE, PRESENCE_OVERNIGHT
+
     cid = (conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
     payload = {"conversationId": cid, "artifactDirectoryPath": artifact_dir}
     resolved_root = root.resolve()
     sfile = resolve_session_file(payload, resolved_root)
     state = load_session_state(sfile, cid)
     globs = [p.strip() for p in paths if p.strip()] or ["*"]
-    set_vault_scope(state, resolved_root, STATE_PROPOSED, globs, summary=summary.strip()[:500])
+    set_vault_scope(
+        state,
+        resolved_root,
+        STATE_PROPOSED,
+        globs,
+        summary=summary.strip()[:500],
+        strict_scope=bool(strict),
+        ephemeral_fast=False,
+    )
+    ml = (mode or "").strip().lower()
+    if ml in {"overnight", "autonomous"}:
+        state["presence_mode"] = PRESENCE_OVERNIGHT
+    elif ml == "interactive":
+        state["presence_mode"] = PRESENCE_INTERACTIVE
     state["last_seen_input"] = None
     save_session_state(sfile, state)
     return {
         "status": STATE_PROPOSED,
         "vault": resolved_root.as_posix(),
         "allowed_globs": globs,
+        "strict_scope": bool(strict),
+        "presence_mode": str(state.get("presence_mode") or PRESENCE_INTERACTIVE),
         "session_file": sfile.as_posix() if sfile else "",
     }
 
@@ -551,6 +571,8 @@ def _build_parser() -> argparse.ArgumentParser:
     s_bb.add_argument("--artifact-dir", default="")
     s_bb.add_argument("--summary", required=True)
     s_bb.add_argument("--paths", default="*")
+    s_bb.add_argument("--strict", action="store_true", help="Enforce hard strict glob fencing (opt-in)")
+    s_bb.add_argument("--mode", choices=("", "interactive", "overnight", "autonomous"), default="")
 
     s_st = sub.add_parser("set-state")
     s_st.add_argument("--root", default=".")
@@ -620,7 +642,15 @@ def main(argv: list[str] | None = None) -> int:
         res = supersede_entry(root, args.old_id, args.new_id)
     elif args.cmd == "propose-backbrief":
         paths = [p for p in args.paths.split(",") if p.strip()]
-        res = propose_backbrief(root, args.conversation_id, args.summary, paths, args.artifact_dir or None)
+        res = propose_backbrief(
+            root,
+            args.conversation_id,
+            args.summary,
+            paths,
+            args.artifact_dir or None,
+            strict=bool(args.strict),
+            mode=str(args.mode or ""),
+        )
     elif args.cmd == "set-state":
         handles = [h.strip() for h in args.handles.split(",") if h.strip()]
         res = set_active_state(root, args.objective, handles, args.blockers)

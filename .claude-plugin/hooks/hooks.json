@@ -36,7 +36,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|Task|Read|Grep|Glob|mcp__.*",
         "hooks": [
           {
             "type": "command",

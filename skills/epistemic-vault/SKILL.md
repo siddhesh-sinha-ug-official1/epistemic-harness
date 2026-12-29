@@ -42,8 +42,8 @@ python "<plugin_dir>/scripts/vault_cli.py" add-decision --root "<workspace>" --j
 
 ## 4. Sticky Scoped Backbriefs, Supersede, Compact, Calibration & Lint
 
-- **Register Sticky Scoped Backbrief before mutations** (clicking **Proceed** on an artifact or replying affirmatively unlocks approved globs across turns until scope expands or `[reset-scope]`):
-  `python "<plugin_dir>/scripts/vault_cli.py" propose-backbrief --root "<workspace>" --conversation-id "<id>" --summary "Update parser and add unit tests" --paths "src/**,tests/**"`
+- **Register One-Shot Roadmap Approval before mutations** (pass `--mode overnight` on `/goal` or unattended runs to front-load high-impact questions; opt into hard glob fencing with `--strict`; clicking **Proceed** or replying affirmatively unlocks popup-free execution across turns until `[new-roadmap]` or `[reset-scope]`):
+  `python "<plugin_dir>/scripts/vault_cli.py" propose-backbrief --root "<workspace>" --conversation-id "<id>" --summary "Update parser and add unit tests" --paths "src/**,tests/**" [--mode overnight] [--strict]`
 - **MESI Invalidation (never overwrite `raw/SRC-*.md`)**:
   `python "<plugin_dir>/scripts/vault_cli.py" supersede --root "<workspace>" --old-id SRC-001 --new-id SRC-006`
 - **Spill `SUPERSEDED` or cold entries to L2 Sub-Atlas**:

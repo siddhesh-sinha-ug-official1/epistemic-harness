@@ -1,17 +1,20 @@
-"""SessionStart lifecycle hook: injects single-vault L1 Atlas or multi-app vault directory + shift-handoff state."""
+"""SessionStart lifecycle hook: injects vault L1 Atlas or non-vault multi-file IDE MCP workspace status."""
 from __future__ import annotations
 
 import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from ide_workspace import inspect_workspace_ides
 from session_state import (
     classify_model_tier,
+    discover_active_project_roots,
     discover_all_vault_workspaces,
     format_session_start_response,
     load_jsonc_file,
@@ -25,12 +28,21 @@ from session_state import (
 
 MAX_DIRECTORY_CHARS = 2500
 READ_DO_CONTRACT = (
-    "Read-Do Contract: (1) Speculative reads allowed first; register scoped Backbrief "
-    "(propose-backbrief --paths \"globs\" or ask_question) before workspace writes (sticky per vault across turns inside approved globs). "
+    "Read-Do Contract: (1) Recon & closed-off scratch/ sandbox probes allowed first; "
+    "propose ONE concise Roadmap (propose-backbrief; front-load questions when presence=OVERNIGHT) before real workspace edits. "
+    "Once approved once, execution runs popup-free and adapts within the workspace (batch trade-offs in Checkpoint). "
     "(2) Verify claims via primary sources; flag PRIOR vs EVIDENCE tension. "
     "(3) Log architectural dilemmas + rejected options to decisions/. "
-    "(4) Orchestration Python/workflows must pass P10 static bounds."
+    "(4) Orchestration Python/workflows must pass P10 static bounds. "
+    "(5) Never silently abandon mounted or required IDE/Dart MCP tools; ask user or mount explicitly."
 )
+
+
+def _safe_ide_probe(ws: Path, shared_cache: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    try:
+        return inspect_workspace_ides(ws, live_probe=True, http_timeout=0.3, shared_probe_cache=shared_cache)
+    except Exception:
+        return {"is_multi_file_repo": False, "ide_statuses": [], "compact_summary": "", "needs_user_action": False}
 
 
 def _build_l1_directory_block(entries: list[dict], negs: list[dict]) -> str:
@@ -90,6 +102,7 @@ def build_single_vault_boot_summary(
     cli_path: str,
     tier: str,
     include_contract: bool = True,
+    ide_summary: str = "",
 ) -> tuple[str | None, str | None]:
     """Build (boot_text, parse_warning) for a single .epistemic/ vault."""
     vault = workspace / ".epistemic"
@@ -115,25 +128,76 @@ def build_single_vault_boot_summary(
     if include_contract:
         msg_lines.append(READ_DO_CONTRACT)
     msg_lines.append(_build_l1_directory_block(entries, negs))
+    if ide_summary:
+        msg_lines.append(ide_summary)
     if handoff:
         msg_lines.append(f"<shift_handoff_state>\n{handoff}\n</shift_handoff_state>")
     return "\n".join(msg_lines), None
 
 
 def handle_session_start(payload: dict) -> dict:
+    cli_path = (SCRIPT_DIR / "vault_cli.py").resolve().as_posix()
     workspaces = discover_all_vault_workspaces(payload)
     if not workspaces:
-        return {}
+        proj_roots = discover_active_project_roots(payload)
+        if not proj_roots:
+            return {}
+        multi_roots: list[tuple[Path, dict[str, Any]]] = []
+        shared_cache: dict[str, dict[str, Any]] = {}
+        for pr in proj_roots[:3]:
+            info = _safe_ide_probe(pr, shared_cache=shared_cache)
+            if info.get("is_multi_file_repo"):
+                multi_roots.append((pr, info))
+        if not multi_roots:
+            return {}
 
-    cli_path = (SCRIPT_DIR / "vault_cli.py").resolve().as_posix()
+        primary, p_info = multi_roots[0]
+        sfile = resolve_session_file(payload, None, allow_temp_fallback=True)
+        conv_id = str(payload.get("conversationId") or "")
+        sstate = load_session_state(sfile, conv_id)
+        tier = classify_model_tier(payload.get("modelName"), int(sstate.get("fault_count", 0)))
+        sstate["non_vault_project_roots"] = [pr.as_posix() for pr, _ in multi_roots]
+        cache = dict(sstate.get("ide_probe_cache") or {})
+        for pr, info in multi_roots:
+            cache[pr.as_posix()] = {
+                "ide_statuses": info.get("ide_statuses") or [],
+                "needs_user_action": bool(info.get("needs_user_action")),
+            }
+        sstate["ide_probe_cache"] = cache
+        save_session_state(sfile, sstate)
+
+        ide_block = str(p_info.get("compact_summary") or "")
+        msg = "\n".join(
+            part for part in (
+                f"[EPISTEMIC_WORKSPACE_BOOT app={primary.name} vault=UNINITIALIZED tier={tier}]",
+                f'Multi-file repository detected without `.epistemic/`. Initialize via: python "{cli_path}" init --root "{primary.as_posix()}"',
+                "Anti-Fallback Mandate: Never silently abandon IDE/Dart MCP tools when a project is unmounted, at Home, or errors — ask the user to mount/switch or waive explicitly. Use model_allocator.py for subagent routing and changelist_ledger.py/create_changelist for multi-file edits.",
+                ide_block,
+            ) if part
+        )
+        return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+
     sfile = resolve_session_file(payload, workspaces[0])
     sstate = load_session_state(sfile, str(payload.get("conversationId") or ""))
     register_vault_roots(sstate, workspaces)
     tier = classify_model_tier(payload.get("modelName"), int(sstate.get("fault_count", 0)))
 
+    ide_cache = dict(sstate.get("ide_probe_cache") or {})
     if len(workspaces) == 1:
         ws = workspaces[0]
-        boot_msg, warn = build_single_vault_boot_summary(ws, cli_path, tier, include_contract=True)
+        p_info = _safe_ide_probe(ws)
+        ide_cache[ws.resolve().as_posix()] = {
+            "ide_statuses": p_info.get("ide_statuses") or [],
+            "needs_user_action": bool(p_info.get("needs_user_action")),
+        }
+        sstate["ide_probe_cache"] = ide_cache
+        boot_msg, warn = build_single_vault_boot_summary(
+            ws,
+            cli_path,
+            tier,
+            include_contract=True,
+            ide_summary=str(p_info.get("compact_summary") or ""),
+        )
         if warn is not None:
             save_session_state(sfile, sstate)
             return {"injectSteps": [{"systemMessage": {"systemMessage": warn, "metadata": {"user_markdown": warn}}}]}
@@ -146,8 +210,6 @@ def handle_session_start(payload: dict) -> dict:
         save_session_state(sfile, sstate)
         return {"injectSteps": [{"systemMessage": {"systemMessage": boot_msg}}]}
 
-    # Multi-app workspace (2+ independent app vaults discovered simultaneously):
-    # Inject compact app directory now; PreInvocation lazily pages full L1 Atlas for whichever app(s) are targeted.
     sstate["read_do_injected"] = True
     save_session_state(sfile, sstate)
     dir_lines = ["<multi_vault_workspace_index>"]

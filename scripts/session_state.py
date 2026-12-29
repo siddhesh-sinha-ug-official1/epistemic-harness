@@ -6,8 +6,10 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 import urllib.parse
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,10 +17,23 @@ from typing import Any
 STATE_UNPROPOSED = "UNPROPOSED"
 STATE_PROPOSED = "BACKBRIEF_PROPOSED"
 STATE_APPROVED = "APPROVED"
+PRESENCE_INTERACTIVE = "INTERACTIVE"
+PRESENCE_OVERNIGHT = "OVERNIGHT"
+
+OVERNIGHT_CUE_RE = re.compile(
+    r"(?:^|\s)(?:/goal|\[overnight\]|\[autonomous\])(?:\s|$)|"
+    r"\b(?:overnight|while\s+i\s+sleep|unattended|leave\s+it\s+running|run\s+all\s+night|autonomous\s+run)\b",
+    re.IGNORECASE,
+)
+INTERACTIVE_CUE_RE = re.compile(
+    r"(?:^|\s)\[interactive\](?:\s|$)|"
+    r"\b(?:i['\u2019]m\s+here|walk\s+through\s+with\s+me|step\s+by\s+step)\b",
+    re.IGNORECASE,
+)
 
 AFFIRMATIVE_LEAD_RE = re.compile(
-    r"^\s*(?:yes|yep|yup|yeah|ok|okay|sure|approved|approve|proceed|go\s+ahead|"
-    r"do\s+it|ship\s+it|lgtm|sounds\s+good|ack|confirmed|confirm)\b|"
+    r"^\s*(?:yes|yep|yup|yeah|mhm|ok|okay|sure|approved|approve|proceed|go\s+ahead|"
+    r"let'?s\s+go|off\s+to\s+the\s+races|do\s+it|ship\s+it|lgtm|sounds\s+good|ack|confirmed|confirm)\b|"
     r"\bThe\s+user\s+has\s+approved\s+this\s+document\b",
     re.IGNORECASE,
 )
@@ -30,8 +45,20 @@ NEGATION_OR_REDIRECT_RE = re.compile(
     r"\bnever\s+mind\b)",
     re.IGNORECASE,
 )
-FAST_PREFIX_RE = re.compile(r"^\s*\[(fast|no-ack)\]", re.IGNORECASE)
-RESET_SCOPE_RE = re.compile(r"\[reset-scope\]", re.IGNORECASE)
+FAST_PREFIX_RE = re.compile(r"^\s*\[(fast|no-ack|auto)\]", re.IGNORECASE)
+RESET_SCOPE_RE = re.compile(r"\[(reset-scope|new-roadmap)\]", re.IGNORECASE)
+
+
+def detect_presence_mode(text: str | None) -> str | None:
+    """Detect explicit overnight/autonomous vs interactive presence cues from user input."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if OVERNIGHT_CUE_RE.search(raw):
+        return PRESENCE_OVERNIGHT
+    if INTERACTIVE_CUE_RE.search(raw):
+        return PRESENCE_INTERACTIVE
+    return None
 UUID_RE = re.compile(
     r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
 )
@@ -135,8 +162,8 @@ def atomic_write_text(path: Path, content: str, retries: int = 6) -> None:
 class VaultLock:
     """Cross-platform atomic directory lock with stale-lock recovery."""
 
-    def __init__(self, vault_dir: Path, timeout_sec: float = 3.0, stale_sec: float = 30.0) -> None:
-        self.lock_dir = vault_dir / ".vault.lock"
+    def __init__(self, vault_dir: Path, timeout_sec: float = 3.0, stale_sec: float = 30.0, lock_name: str = ".vault.lock") -> None:
+        self.lock_dir = vault_dir / lock_name
         self.timeout_sec = timeout_sec
         self.stale_sec = stale_sec
 
@@ -444,7 +471,43 @@ def conversation_sha12(conversation_id: str | None) -> str:
     return hashlib.sha256(conversation_id.encode("utf-8")).hexdigest()[:12]
 
 
-def resolve_session_file(payload: dict[str, Any], workspace_root: Path | None = None) -> Path | None:
+def discover_active_project_roots(payload: dict[str, Any]) -> list[Path]:
+    """Return real workspace/cwd project roots (excluding empty paths, brain/<uuid> dirs, and installed plugin)."""
+    brain_root = infer_brain_root(payload)
+    plugin_root = Path(__file__).resolve().parent.parent
+    installed_plugin = (Path.home() / ".gemini" / "config" / "plugins" / "epistemic-harness").resolve()
+    candidates: list[Path] = []
+    for raw in list(payload.get("workspacePaths") or []):
+        p = normalize_uri_or_path(raw)
+        if p is not None:
+            candidates.append(p)
+    cwd_p = normalize_uri_or_path(payload.get("cwd"))
+    if cwd_p is not None and not candidates:
+        candidates.append(cwd_p)
+
+    roots: list[Path] = []
+    for cand in candidates:
+        if not cand.is_dir():
+            continue
+        c_res = cand.resolve()
+        if c_res in {plugin_root, installed_plugin}:
+            continue
+        if brain_root is not None:
+            try:
+                c_res.relative_to(brain_root.resolve())
+                continue
+            except ValueError:
+                pass
+        if c_res not in roots:
+            roots.append(c_res)
+    return roots
+
+
+def resolve_session_file(
+    payload: dict[str, Any],
+    workspace_root: Path | None = None,
+    allow_temp_fallback: bool = False,
+) -> Path | None:
     """Resolve per-conversation session state file strictly from payload conversationId/artifactDirectoryPath."""
     conv_id = str(payload.get("conversationId") or "").strip()
     sha12 = conversation_sha12(conv_id)
@@ -457,7 +520,24 @@ def resolve_session_file(payload: dict[str, Any], workspace_root: Path | None = 
             return (brain_root / conv_id) / "scratch" / f"epistemic_session_{sha12}.json"
     if workspace_root is not None:
         return workspace_root.resolve() / ".epistemic" / "runtime" / f"session_{sha12}.json"
+    if allow_temp_fallback and conv_id:
+        return Path(tempfile.gettempdir()) / "epistemic_harness_sessions" / f"session_{sha12}.json"
     return None
+
+
+def default_turn_telemetry() -> dict[str, Any]:
+    return {
+        "raw_code_reads": 0,
+        "shell_search_cmds": 0,
+        "ide_mcp_calls": 0,
+        "ide_mcp_errors": 0,
+        "unresolved_ide_mcp_error": False,
+        "dart_mcp_calls": 0,
+        "changelist_calls": 0,
+        "allocator_cli_calls": 0,
+        "subagent_completed": 0,
+        "non_vault_mutated_files": [],
+    }
 
 
 def default_session_state(conversation_id: str = "") -> dict[str, Any]:
@@ -466,11 +546,22 @@ def default_session_state(conversation_id: str = "") -> dict[str, Any]:
         "status": STATE_UNPROPOSED,
         "allowed_globs": ["*"],
         "backbrief_summary": "",
+        "strict_scope": False,
+        "ephemeral_fast": False,
+        "presence_mode": PRESENCE_INTERACTIVE,
+        "adaptive_expansions": {},
         "vault_roots": [],
+        "non_vault_project_roots": [],
         "booted_vaults": [],
         "vault_scopes": {},
         "touched_vaults": [],
         "referenced_chats_injected": [],
+        "ide_probe_cache": {},
+        "session_ide_warned": [],
+        "pending_alerts": [],
+        "sent_alert_codes": [],
+        "subagent_dispatches": {},
+        "turn_telemetry": default_turn_telemetry(),
         "last_seen_input": None,
         "last_initial_num_steps": None,
         "injected_handles": {},
@@ -482,6 +573,38 @@ def default_session_state(conversation_id: str = "") -> dict[str, Any]:
         "read_do_injected": False,
         "updated_at": utc_now_iso(),
     }
+
+
+def update_session_state(
+    session_file: Path | None,
+    conversation_id: str,
+    mutator: Callable[[dict[str, Any]], None],
+) -> dict[str, Any]:
+    """Concurrency-safe read-modify-write for session state under a short VaultLock."""
+    if session_file is None:
+        state = default_session_state(conversation_id)
+        mutator(state)
+        return state
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    with VaultLock(session_file.parent, timeout_sec=1.5, stale_sec=10.0, lock_name=".session.lock"):
+        state = load_session_state(session_file, conversation_id)
+        mutator(state)
+        save_session_state(session_file, state)
+        return state
+
+
+def queue_session_alert(state: dict[str, Any], code: str, message: str) -> bool:
+    """Queue a deduplicated mid-turn alert for PreInvocation(invocationNum > 0) injection."""
+    sent = list(state.get("sent_alert_codes") or [])
+    if code in sent:
+        return False
+    sent.append(code)
+    state["sent_alert_codes"] = sent
+    pending = list(state.get("pending_alerts") or [])
+    if len(pending) < 6:
+        pending.append({"code": code, "message": re.sub(r"\s+", " ", message).strip()[:320]})
+    state["pending_alerts"] = pending
+    return True
 
 
 def load_session_state(session_file: Path | None, conversation_id: str = "") -> dict[str, Any]:
@@ -524,6 +647,8 @@ def get_vault_scope(state: dict[str, Any], workspace_root: Path) -> dict[str, An
             "status": str(entry.get("status") or STATE_UNPROPOSED),
             "allowed_globs": list(entry.get("allowed_globs") or ["*"]),
             "backbrief_summary": str(entry.get("backbrief_summary") or ""),
+            "strict_scope": bool(entry.get("strict_scope", False)),
+            "ephemeral_fast": bool(entry.get("ephemeral_fast", False)),
         }
     # Legacy fallback only when vault_scopes has not been populated for other vaults
     if not vscopes:
@@ -531,8 +656,16 @@ def get_vault_scope(state: dict[str, Any], workspace_root: Path) -> dict[str, An
             "status": str(state.get("status") or STATE_UNPROPOSED),
             "allowed_globs": list(state.get("allowed_globs") or ["*"]),
             "backbrief_summary": str(state.get("backbrief_summary") or ""),
+            "strict_scope": bool(state.get("strict_scope", False)),
+            "ephemeral_fast": bool(state.get("ephemeral_fast", False)),
         }
-    return {"status": STATE_UNPROPOSED, "allowed_globs": ["*"], "backbrief_summary": ""}
+    return {
+        "status": STATE_UNPROPOSED,
+        "allowed_globs": ["*"],
+        "backbrief_summary": "",
+        "strict_scope": False,
+        "ephemeral_fast": False,
+    }
 
 
 def set_vault_scope(
@@ -541,21 +674,30 @@ def set_vault_scope(
     status: str,
     allowed_globs: list[str],
     summary: str = "",
+    strict_scope: bool | None = None,
+    ephemeral_fast: bool | None = None,
 ) -> None:
     """Set Backbrief scope for one specific app vault while syncing top-level legacy fields."""
     vkey = workspace_root.resolve().as_posix()
     clean_globs = [p.strip() for p in (allowed_globs or ["*"]) if p.strip()] or ["*"]
     register_vault_roots(state, [workspace_root])
     vscopes = dict(state.get("vault_scopes") or {})
-    prev_summary = str((vscopes.get(vkey) or {}).get("backbrief_summary") or "")
+    prev_entry = vscopes.get(vkey) if isinstance(vscopes.get(vkey), dict) else {}
+    prev_summary = str(prev_entry.get("backbrief_summary") or "")
+    eff_strict = False if status == STATE_UNPROPOSED else (bool(prev_entry.get("strict_scope", False)) if strict_scope is None else bool(strict_scope))
+    eff_fast = False if ephemeral_fast is None else bool(ephemeral_fast)
     vscopes[vkey] = {
         "status": status,
         "allowed_globs": clean_globs,
         "backbrief_summary": summary if summary else ("" if status == STATE_UNPROPOSED else prev_summary),
+        "strict_scope": eff_strict,
+        "ephemeral_fast": eff_fast,
     }
     state["vault_scopes"] = vscopes
     state["status"] = status
     state["allowed_globs"] = clean_globs
+    state["strict_scope"] = eff_strict
+    state["ephemeral_fast"] = eff_fast
     if summary or status == STATE_UNPROPOSED:
         state["backbrief_summary"] = summary
 
@@ -599,20 +741,58 @@ def _transition_single_scope(
     is_fast: bool,
     is_affirmative: bool,
     is_negated: bool,
+    strict_scope: bool = False,
+    ephemeral_fast: bool = False,
 ) -> dict[str, Any]:
     globs = list(allowed_globs or ["*"])
     if is_reset and not is_fast:
-        return {"status": STATE_UNPROPOSED, "allowed_globs": ["*"], "backbrief_summary": ""}
+        return {
+            "status": STATE_UNPROPOSED,
+            "allowed_globs": ["*"],
+            "backbrief_summary": "",
+            "strict_scope": False,
+            "ephemeral_fast": False,
+        }
     if is_fast:
-        # Preserve narrow sticky globs if already approved, otherwise grant 1-turn wildcard ["*"]
-        if status == STATE_APPROVED and not is_unrestricted_scope(globs) and not is_reset:
-            return {"status": STATE_APPROVED, "allowed_globs": globs, "backbrief_summary": backbrief_summary}
-        return {"status": STATE_APPROVED, "allowed_globs": ["*"], "backbrief_summary": backbrief_summary}
+        # Preserve already-approved Roadmap; otherwise grant 1-turn [fast]/[no-ack]/[auto] wildcard.
+        if status == STATE_APPROVED and not ephemeral_fast and not is_reset:
+            return {
+                "status": STATE_APPROVED,
+                "allowed_globs": globs,
+                "backbrief_summary": backbrief_summary,
+                "strict_scope": bool(strict_scope),
+                "ephemeral_fast": False,
+            }
+        return {
+            "status": STATE_APPROVED,
+            "allowed_globs": ["*"],
+            "backbrief_summary": backbrief_summary,
+            "strict_scope": False,
+            "ephemeral_fast": True,
+        }
     if status == STATE_PROPOSED and is_affirmative and not is_negated:
-        return {"status": STATE_APPROVED, "allowed_globs": globs, "backbrief_summary": backbrief_summary}
-    if status == STATE_APPROVED and not is_unrestricted_scope(globs) and not is_negated:
-        return {"status": STATE_APPROVED, "allowed_globs": globs, "backbrief_summary": backbrief_summary}
-    return {"status": STATE_UNPROPOSED, "allowed_globs": ["*"], "backbrief_summary": ""}
+        return {
+            "status": STATE_APPROVED,
+            "allowed_globs": globs,
+            "backbrief_summary": backbrief_summary,
+            "strict_scope": bool(strict_scope),
+            "ephemeral_fast": False,
+        }
+    if status == STATE_APPROVED and not ephemeral_fast and not is_negated:
+        return {
+            "status": STATE_APPROVED,
+            "allowed_globs": globs,
+            "backbrief_summary": backbrief_summary,
+            "strict_scope": bool(strict_scope),
+            "ephemeral_fast": False,
+        }
+    return {
+        "status": STATE_UNPROPOSED,
+        "allowed_globs": ["*"],
+        "backbrief_summary": "",
+        "strict_scope": False,
+        "ephemeral_fast": False,
+    }
 
 
 def evaluate_user_turn_transition(
@@ -633,9 +813,18 @@ def evaluate_user_turn_transition(
     state["last_seen_input"] = text
     state["last_initial_num_steps"] = initial_num_steps
     state["mutated_files"] = []
+    state["adaptive_expansions"] = {}
     state["touched_vaults"] = []
     state["epistemic_touched_in_turn"] = False
     state["turn_subagent_spawns"] = 0
+    state["pending_alerts"] = []
+    state["sent_alert_codes"] = []
+    state["ide_mcp_error_stop_fired"] = False
+    state["turn_telemetry"] = default_turn_telemetry()
+
+    presence = detect_presence_mode(text)
+    if presence is not None:
+        state["presence_mode"] = presence
 
     is_reset = bool(RESET_SCOPE_RE.search(text))
     is_fast = bool(FAST_PREFIX_RE.match(text))
@@ -650,7 +839,13 @@ def evaluate_user_turn_transition(
         for ws in active_workspaces:
             vk = ws.resolve().as_posix()
             if vk not in vscopes:
-                vscopes[vk] = {"status": STATE_UNPROPOSED, "allowed_globs": ["*"], "backbrief_summary": ""}
+                vscopes[vk] = {
+                    "status": STATE_UNPROPOSED,
+                    "allowed_globs": ["*"],
+                    "backbrief_summary": "",
+                    "strict_scope": False,
+                    "ephemeral_fast": False,
+                }
 
     new_vscopes: dict[str, Any] = {}
     for vk, entry in vscopes.items():
@@ -664,6 +859,8 @@ def evaluate_user_turn_transition(
             is_fast=is_fast,
             is_affirmative=is_affirmative,
             is_negated=is_negated,
+            strict_scope=bool(entry.get("strict_scope", False)),
+            ephemeral_fast=bool(entry.get("ephemeral_fast", False)),
         )
     state["vault_scopes"] = new_vscopes
 
@@ -675,10 +872,14 @@ def evaluate_user_turn_transition(
         is_fast=is_fast,
         is_affirmative=is_affirmative,
         is_negated=is_negated,
+        strict_scope=bool(state.get("strict_scope", False)),
+        ephemeral_fast=bool(state.get("ephemeral_fast", False)),
     )
     state["status"] = top_next["status"]
     state["allowed_globs"] = top_next["allowed_globs"]
     state["backbrief_summary"] = top_next["backbrief_summary"]
+    state["strict_scope"] = top_next["strict_scope"]
+    state["ephemeral_fast"] = top_next["ephemeral_fast"]
     return state, True
 
 

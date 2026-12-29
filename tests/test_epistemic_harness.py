@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -444,7 +445,7 @@ class Phase3PluginAndHooksSubprocessTests(unittest.TestCase):
             )
             self.assertEqual(still_gated["decision"], "force_ask")
 
-            propose_backbrief(ws, "conv-unit-01", "Edit src/*.py", ["src/*.py"], str(art))
+            propose_backbrief(ws, "conv-unit-01", "Edit src/*.py", ["src/*.py"], str(art), strict=True)
             _run_hook(
                 "hook_pre_invocation.py",
                 {**base_env, "invocationNum": 0, "lastUserInput": "Yes, go ahead, and keep UTF-8 encoding"},
@@ -658,12 +659,12 @@ class CleanroomAuditRegressionTests(unittest.TestCase):
             # Consecutive 'yes' across two distinct initialNumSteps turns
             propose_backbrief(ws, "conv-cleanroom", "Turn A", ["src/*.py"], str(art))
             _run_hook("hook_pre_invocation.py", {**base_env, "invocationNum": 0, "initialNumSteps": 20, "lastUserInput": "yes"})
-            # Narrow scope blocks unscoped run_command while allowing src/x.py
-            narrow_cmd = _run_hook(
+            # Once Roadmap is approved once, run_command executes popup-free (Turbo-compatible)!
+            post_approve_cmd = _run_hook(
                 "hook_pre_tool_use.py",
                 {**base_env, "toolCall": {"id": "nc1", "name": "run_command", "args": {"CommandLine": "echo hi"}}},
             )
-            self.assertEqual(narrow_cmd["decision"], "force_ask")
+            self.assertEqual(post_approve_cmd["decision"], "allow")
 
             propose_backbrief(ws, "conv-cleanroom", "Turn B", ["*"], str(art))
             _run_hook("hook_pre_invocation.py", {**base_env, "invocationNum": 0, "initialNumSteps": 30, "lastUserInput": "yes"})
@@ -716,7 +717,7 @@ class CleanroomAuditRegressionTests(unittest.TestCase):
 
 class SwarmEmpiricalHardeningTests(unittest.TestCase):
     def test_dynamic_max_agents_and_excessive_tokens_blocked_while_transitive_helpers_pass(self) -> None:
-        # Exact failure mode found on unguided ctrl-opus-high during 23-worker swarm benchmark
+        # Dynamic max_agents & excessive token budget must be rejected by P10-R3
         opus_control_bug = (
             "MAX_SEG = 8\n"
             "async def run_segs(scope):\n"
@@ -1091,8 +1092,8 @@ class V020ArchitecturalUpgradeTests(unittest.TestCase):
                 "cwd": str(ws),
             }
 
-            # 1. Propose narrow scope ["src/*.py"] and user approves
-            propose_backbrief(ws, "conv-sticky-01", "Implement src parser", ["src/*.py"], str(art))
+            # 1. Propose narrow strict scope ["src/*.py"] and user approves
+            propose_backbrief(ws, "conv-sticky-01", "Implement src parser", ["src/*.py"], str(art), strict=True)
             _run_hook("hook_pre_invocation.py", {**base_env, "invocationNum": 0, "initialNumSteps": 4, "lastUserInput": "Yes, go ahead"})
             self.assertEqual(
                 _run_hook("hook_pre_tool_use.py", {**base_env, "toolCall": {"id": "1", "name": "write_file", "args": {"Path": str(ws / "src" / "p.py")}}})["decision"],
@@ -1376,7 +1377,7 @@ class V030MultiAppAndChatUuidRoutingTests(unittest.TestCase):
             old_env = os.environ.get("ANTIGRAVITY_BRAIN_ROOT")
             os.environ["ANTIGRAVITY_BRAIN_ROOT"] = str(brain_root)
             try:
-                propose_backbrief(app4, chat_b_id, "Update retry.py", ["src/**"], artifact_dir=None)
+                propose_backbrief(app4, chat_b_id, "Update retry.py", ["src/**"], artifact_dir=None, strict=True)
             finally:
                 if old_env is None:
                     os.environ.pop("ANTIGRAVITY_BRAIN_ROOT", None)
@@ -1752,7 +1753,7 @@ class Phase6V040AdaptiveAllocatorAndCleanroomTests(unittest.TestCase):
             ".codex-plugin/plugin.json",
         ):
             data = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], "0.4.1", f"Version drift in {rel}")
+            self.assertEqual(data["version"], "0.5.0", f"Version drift in {rel}")
 
         for skill in ("in-house-build", "cleanroom-ship", "epistemic-vault", "p10-orchestration"):
             sfile = REPO_ROOT / "skills" / skill / "SKILL.md"
@@ -1798,7 +1799,7 @@ class Phase6V040AdaptiveAllocatorAndCleanroomTests(unittest.TestCase):
                 self.assertEqual(m_data.get("author"), "Siddhesh Sinha")
             elif manifest == ".claude-plugin/marketplace.json":
                 self.assertEqual((m_data.get("owner") or {}).get("name"), "Siddhesh Sinha")
-                self.assertEqual(m_data["plugins"][0].get("version"), "0.4.1")
+                self.assertEqual(m_data["plugins"][0].get("version"), "0.5.0")
             else:
                 self.assertEqual((m_data.get("author") or {}).get("name"), "Siddhesh Sinha")
         codex_mkt = json.loads((REPO_ROOT / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
@@ -1811,7 +1812,7 @@ class Phase6V040AdaptiveAllocatorAndCleanroomTests(unittest.TestCase):
         )
 
 
-class Phase7GoldfishV041HardeningTests(unittest.TestCase):
+class Phase7V041HardeningTests(unittest.TestCase):
     def test_a_escalation_deadlock_fixed_capability_routing_and_lock_revocation(self) -> None:
         from model_allocator import load_policy, route_one_off
         pol = load_policy(REPO_ROOT)
@@ -1819,7 +1820,7 @@ class Phase7GoldfishV041HardeningTests(unittest.TestCase):
             store_path = Path(tmp) / "cal.json"
             store_path.write_text(json.dumps({"schema_version": "1.0", "task_classes": {}}), encoding="utf-8")
 
-            # P0-1: 0.80 partial fail after clean-slate rollback MUST escalate (not deadlock)
+            # 0.80 partial fail after clean-slate rollback MUST escalate (not deadlock)
             fp1 = build_failure_packet("t1", "Gemini Hydrogen (Medium)", "pytest", 1, ["4/5 passed, 1 failed"])
             esc = evaluate_escalation(
                 "scoped_edit",
@@ -1829,12 +1830,12 @@ class Phase7GoldfishV041HardeningTests(unittest.TestCase):
             )
             self.assertEqual(esc["action"], "ESCALATE_CLEAN_SLATE", f"High partial fail deadlocked: {esc}")
 
-            # P1-1: formal_math capability filter routes to a formal_math-capable model (never Helium Medium)
+            # formal_math capability filter routes to a formal_math-capable model (never Helium Medium)
             fm = route_one_off("formal_math", pol, load_store(store_path))
             self.assertEqual(fm["action"], "DISPATCH")
             self.assertNotIn("Helium", fm["selected_model"])
 
-            # P1-1: Two same-cost Low canary probes with <0.05 delta MUST NOT halt before escalating to Medium
+            # Two same-cost Low canary probes with <0.05 delta MUST NOT halt before escalating to Medium
             fp_low1 = build_failure_packet("t2", "Gemini Hydrogen (Low)", "pytest", 1, ["err A"])
             fp_low2 = build_failure_packet("t2", "Gemini Helium (Low)", "pytest", 1, ["err B"])
             esc_low = evaluate_escalation(
@@ -1848,7 +1849,7 @@ class Phase7GoldfishV041HardeningTests(unittest.TestCase):
             )
             self.assertEqual(esc_low["action"], "ESCALATE_CLEAN_SLATE")
 
-            # P0-2: Canary lock revokes immediately when locked model subsequently fails
+            # Canary lock revokes immediately when locked model subsequently fails
             record_outcome(store_path, "scoped_edit", "Gemini Hydrogen (Medium)", passed=True, score=1.0, policy=pol, lock_canary=True)
             self.assertEqual(plan_canary_probe("scoped_edit", 10, pol, load_store(store_path))["mode"], "USE_LOCKED_WINNER")
             record_outcome(store_path, "scoped_edit", "Gemini Hydrogen (Medium)", passed=False, score=0.0, policy=pol)
@@ -1920,8 +1921,8 @@ class Phase7GoldfishV041HardeningTests(unittest.TestCase):
                 r = _run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w", "name": "run_command", "args": {"CommandLine": cmd}}})
                 self.assertEqual(r["decision"], "deny", f"Shell wrapper bypassed P10: {cmd} -> {r}")
 
-            # PostToolUse run_command MUST NOT widen narrow proposed scope to ["*"]
-            propose_backbrief(ws, "sec-1", "Edit src", ["src/**"])
+            # PostToolUse run_command MUST NOT widen narrow strict proposed scope to ["*"]
+            propose_backbrief(ws, "sec-1", "Edit src", ["src/**"], strict=True)
             _run_hook("hook_post_tool_use.py", {**env, "toolCall": {"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest -q"}}})
             out_of_scope = _run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w2", "name": "write_file", "args": {"Path": str(ws / "README.md")}}})
             self.assertEqual(out_of_scope["decision"], "force_ask")
@@ -2354,6 +2355,643 @@ class Phase8CleanroomSecurityHardeningTests(unittest.TestCase):
                 det = detect_ide_capabilities(home_dir=Path(tmp) / "empty_home", workspace_root=ws)
                 mock_tcp.assert_not_called()
                 self.assertFalse(det["mcp_servers"]["remote"]["live"])
+
+
+class Phase9AntiFallbackAndIdeWorkspaceTests(unittest.TestCase):
+    def test_a_ide_workspace_mock_mcp_home_wrong_mounted_polyglot_and_setup_xml(self) -> None:
+        import http.server
+        import threading
+
+        from ide_workspace import inspect_workspace_ides, setup_jetbrains
+
+        served_projects: list[str] = ["A:/mock/PyCharmHome"]
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                if req.get("method") == "initialize":
+                    body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "Mock IDE", "version": "2026.3"}}})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Mcp-Session-Id", "sess-mock")
+                    self.end_headers()
+                    self.wfile.write(body.encode("utf-8"))
+                else:
+                    plist = json.dumps({"projects": [{"path": p} for p in served_projects]})
+                    txt = f"Currently open projects: {plist}"
+                    body = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": txt}], "isError": True}})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body.encode("utf-8"))
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                ws = base / "polyglot_app"
+                (ws / "native").mkdir(parents=True)
+                (ws / "native" / "Cargo.toml").write_text("[package]\nname='x'\n", encoding="utf-8")
+                (ws / "pubspec.yaml").write_text("name: polyglot\n", encoding="utf-8")
+                (ws / "pyproject.toml").write_text("[project]\nname='p'\n", encoding="utf-8")
+                url = f"http://127.0.0.1:{port}/stream"
+                overrides = {"jetbrains-rustrover": url, "jetbrains-pycharm": url}
+
+                # 1. Idle at Home placeholder
+                r_home = inspect_workspace_ides(ws, home_dir=base / "h", config_base=base / "jb", mcp_url_overrides=overrides)
+                by_ide = {s["ide_key"]: s for s in r_home["ide_statuses"]}
+                self.assertEqual(by_ide["rustrover"]["status"], "IDLE_AT_HOME")
+                self.assertEqual(by_ide["pycharm"]["status"], "IDLE_AT_HOME")
+                if shutil.which("dart"):
+                    self.assertEqual(by_ide["dart"]["status"], "DART_DYNAMIC_ROOT")
+
+                # 2. Wrong project open
+                served_projects[:] = [str((base / "other_app").resolve()).replace("\\", "/")]
+                r_wrong = inspect_workspace_ides(ws, home_dir=base / "h", config_base=base / "jb", mcp_url_overrides=overrides)
+                self.assertEqual({s["ide_key"]: s for s in r_wrong["ide_statuses"]}["rustrover"]["status"], "WRONG_PROJECT_OPEN")
+
+                # 3. Exact sub-root or parent project mounted
+                served_projects[:] = [ws.resolve().as_posix()]
+                r_ok = inspect_workspace_ides(ws, home_dir=base / "h", config_base=base / "jb", mcp_url_overrides=overrides)
+                self.assertEqual({s["ide_key"]: s for s in r_ok["ide_statuses"]}["rustrover"]["status"], "MOUNTED")
+
+                # 4. setup_jetbrains dry-run vs apply (with .bak backup)
+                cfg_dir = base / "jb" / "IntelliJIdea2026.3" / "options"
+                cfg_dir.mkdir(parents=True)
+                (cfg_dir / "mcpServer.xml").write_text(
+                    '<application><component name="McpServerSettings"><option name="consent" value="GRANTED" /></component></application>',
+                    encoding="utf-8",
+                )
+                dry = setup_jetbrains(base / "trust_root", apply=False, home_dir=base / "h", config_base=base / "jb")
+                self.assertFalse(dry["apply"])
+                self.assertNotIn("enableMcpServer", (cfg_dir / "mcpServer.xml").read_text(encoding="utf-8"))
+                applied = setup_jetbrains(base / "trust_root", apply=True, home_dir=base / "h", config_base=base / "jb")
+                self.assertTrue(applied["apply"])
+                self.assertIn('enableMcpServer" value="true"', (cfg_dir / "mcpServer.xml").read_text(encoding="utf-8"))
+                self.assertIn('confirmOpenNewProject2" value="0"', (cfg_dir / "ide.general.xml").read_text(encoding="utf-8"))
+                self.assertIn("TRUSTED_PATHS", (cfg_dir / "trusted-paths.xml").read_text(encoding="utf-8"))
+                self.assertTrue(list(cfg_dir.glob("mcpServer.xml.bak.*")))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_b_non_vault_multi_file_session_start_and_stop_guards(self) -> None:
+        self.assertEqual(_run_hook("hook_session_start.py", {"workspacePaths": []}), {})
+        with tempfile.TemporaryDirectory() as tmp:
+            trivial = Path(tmp) / "trivial"
+            trivial.mkdir()
+            (trivial / "note.txt").write_text("hi\n", encoding="utf-8")
+            self.assertEqual(
+                _run_hook("hook_session_start.py", {"workspacePaths": [trivial.resolve().as_uri()], "conversationId": "triv-1"}),
+                {},
+            )
+
+            repo = Path(tmp) / "multi_rust_app"
+            repo.mkdir()
+            (repo / "Cargo.toml").write_text("[package]\nname='r'\n", encoding="utf-8")
+            (repo / "a.rs").write_text("fn a() {}\n", encoding="utf-8")
+            (repo / "b.rs").write_text("fn b() {}\n", encoding="utf-8")
+            (repo / "c.rs").write_text("fn c() {}\n", encoding="utf-8")
+            art = Path(tmp) / "art"
+            env = {
+                "conversationId": "nv-1",
+                "workspacePaths": [repo.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(repo),
+            }
+            boot = _run_hook("hook_session_start.py", env)
+            msg = boot["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("EPISTEMIC_WORKSPACE_BOOT", msg)
+            self.assertIn("<ide_mcp_status>", msg)
+
+            for fname in ("a.rs", "b.rs", "c.rs"):
+                _run_hook("hook_post_tool_use.py", {**env, "toolCall": {"id": fname, "name": "edit_file", "args": {"Path": str(repo / fname)}}})
+
+            st = _run_hook("hook_stop_verify.py", {**env, "fullyIdle": True, "continuationActive": False, "terminationReason": "NO_TOOL_CALL"})
+            self.assertEqual(st["decision"], "stop")
+            sfile_nv = art / "scratch" / f"epistemic_session_{__import__('session_state').conversation_sha12('nv-1')}.json"
+            nv_state = json.loads(sfile_nv.read_text(encoding="utf-8"))
+            self.assertTrue(nv_state.get("non_vault_init_reminded"))
+            self.assertTrue(any(a.get("code") == "NON_VAULT_INIT_SUGGESTION" for a in (nv_state.get("pending_alerts") or [])))
+
+    def test_c_mid_turn_anti_fallback_alerts_and_unresolved_mcp_error_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "rs_ws"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "af-1",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(ws),
+            }
+            # Seed ide_probe_cache with mounted RustRover
+            sfile = art / "scratch" / f"epistemic_session_{__import__('session_state').conversation_sha12('af-1')}.json"
+            sfile.parent.mkdir(parents=True, exist_ok=True)
+            sdata = __import__("session_state").default_session_state("af-1")
+            sdata["ide_probe_cache"] = {
+                ws.resolve().as_posix(): {
+                    "ide_statuses": [{"ide_key": "rustrover", "preferred_mcp": "jetbrains-rustrover", "status": "MOUNTED", "recommended_action": "Use search_symbol."}]
+                }
+            }
+            sfile.write_text(json.dumps(sdata), encoding="utf-8")
+
+            # 4 raw .rs reads with 0 MCP calls -> deduplicated mid-turn alert
+            for i in range(5):
+                _run_hook("hook_post_tool_use.py", {**env, "toolCall": {"id": f"r{i}", "name": "read_file", "args": {"Path": str(ws / f"f{i}.rs")}}})
+            mid1 = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 1})
+            txt1 = mid1["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("IDE_MCP_AVOIDANCE_DETECTED", txt1)
+            self.assertEqual(_run_hook("hook_pre_invocation.py", {**env, "invocationNum": 2}), {})
+
+            # 3 shell search/clippy commands -> SHELL_BYPASS_DETECTED
+            for i in range(3):
+                _run_hook("hook_post_tool_use.py", {**env, "toolCall": {"id": f"c{i}", "name": "run_command", "args": {"CommandLine": "cargo clippy"}}})
+            mid2 = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 3})
+            self.assertIn("SHELL_BYPASS_DETECTED", mid2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # MCP error -> immediate no-silent-fallback alert + Stop continue
+            _run_hook(
+                "hook_post_tool_use.py",
+                {**env, "error": "projectPath not open", "toolCall": {"id": "m1", "name": "call_mcp_tool", "args": {"ServerName": "jetbrains-rustrover", "ToolName": "get_repositories"}}},
+            )
+            mid3 = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 4})
+            self.assertIn("IDE_MCP_ERROR_NO_SILENT_FALLBACK", mid3["injectSteps"][0]["systemMessage"]["systemMessage"])
+            stop_res = _run_hook("hook_stop_verify.py", {**env, "fullyIdle": True, "continuationActive": False, "terminationReason": "NO_TOOL_CALL"})
+            self.assertEqual(stop_res["decision"], "continue")
+            self.assertIn("IDE MCP call failed", stop_res["reason"])
+            stop_res2 = _run_hook("hook_stop_verify.py", {**env, "fullyIdle": True, "continuationActive": False, "terminationReason": "NO_TOOL_CALL"})
+            self.assertEqual(stop_res2["decision"], "stop")
+
+    def test_d_pretooluse_swarm_write_p10_ide_workspace_gate_and_auto_calibration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p9-d",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "modelName": "Gemini Neon (XHigh)",
+                "cwd": str(ws),
+            }
+            # swarm omitted model, denied model & worker cap
+            sw_omit = _run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "s0", "name": "swarm", "args": {"action": "add", "name": "w0", "brief": "[MODEL_REASON: check]"}}})
+            self.assertEqual(sw_omit["decision"], "deny")
+            sw_bad = _run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "s1", "name": "swarm", "args": {"action": "add", "model": "flash", "name": "w1", "brief": "[MODEL_REASON: check]"}}})
+            self.assertEqual(sw_bad["decision"], "deny")
+            sw_cap = _run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "s2", "name": "swarm", "args": {"action": "add", "model": "Gemini Hydrogen (Low)", "n": 7, "name": "w", "brief": "[MODEL_REASON: swarm workers]"}}})
+            self.assertEqual(sw_cap["decision"], "deny")
+
+            # write_file P10 gate blocks bad orchestration script before write (and does NOT false-positive on gh.run_workflow)
+            bad_py = "from google.antigravity import types\nwhile True:\n    pass\n"
+            wp = _run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w1", "name": "write_file", "args": {"Path": str(ws / "bad_orch.py"), "Content": bad_py}}})
+            self.assertEqual(wp["decision"], "deny")
+            self.assertTrue(lint_python_source("def f(gh):\n    while True:\n        gh.run_workflow()\n", "ci_helper.py")["ok"])
+
+            # ide_workspace.py inspect & mount auto-allow; setup-jetbrains --apply / --ap / chained --apply require force_ask (even non-vault)
+            insp_cmd = f'python "{(SCRIPTS_DIR / "ide_workspace.py").as_posix()}" inspect --root "{ws.as_posix()}"'
+            mnt_cmd = f'python "{(SCRIPTS_DIR / "ide_workspace.py").as_posix()}" mount --ide rustrover --root "{ws.as_posix()}"'
+            app_cmd = f'python "{(SCRIPTS_DIR / "ide_workspace.py").as_posix()}" setup-jetbrains --trust-dir "{ws.as_posix()}" --apply'
+            ap_cmd = f'python "{(SCRIPTS_DIR / "ide_workspace.py").as_posix()}" setup-jetbrains --trust-dir "{ws.as_posix()}" --ap'
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "i1", "name": "run_command", "args": {"CommandLine": insp_cmd}}})["decision"], "allow")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "i2", "name": "run_command", "args": {"CommandLine": mnt_cmd}}})["decision"], "allow")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "i3", "name": "run_command", "args": {"CommandLine": app_cmd}}})["decision"], "force_ask")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "i4", "name": "run_command", "args": {"CommandLine": ap_cmd}}})["decision"], "force_ask")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {"conversationId": "nv-gate", "cwd": tmp, "toolCall": {"id": "i5", "name": "run_command", "args": {"CommandLine": ap_cmd}}})["decision"], "force_ask")
+            chained_ap = f"echo ok && {app_cmd}"
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {"conversationId": "nv-gate2", "cwd": tmp, "toolCall": {"id": "i6", "name": "run_command", "args": {"CommandLine": chained_ap}}})["decision"], "force_ask")
+
+            # Claude Code mcp__* top-level args + multi-chunk / Claude Edit P10 guards
+            claude_mcp_pol = _run_hook(
+                "hook_pre_tool_use.py",
+                {
+                    "session_id": "cc-p1c",
+                    "cwd": str(ws),
+                    "tool_name": "mcp__jetbrains-rustrover__write_file",
+                    "tool_input": {"pathInProject": ".epistemic/model_policy.json", "content": "{}"},
+                },
+            )
+            self.assertEqual(claude_mcp_pol.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+            claude_mcp_cmd = _run_hook(
+                "hook_pre_tool_use.py",
+                {
+                    "session_id": "cc-p1c",
+                    "cwd": str(ws),
+                    "tool_name": "mcp__jetbrains-rustrover__execute_terminal_command",
+                    "tool_input": {"command": chained_ap},
+                },
+            )
+            self.assertEqual(claude_mcp_cmd.get("hookSpecificOutput", {}).get("permissionDecision"), "ask")
+            orch_py = ws / "orch_edit.py"
+            orch_py.write_text("from google.antigravity import types\ndef run():\n    return 1\n", encoding="utf-8")
+            multi_bad = _run_hook(
+                "hook_pre_tool_use.py",
+                {
+                    **env,
+                    "toolCall": {
+                        "id": "me1",
+                        "name": "multi_replace_file_content",
+                        "args": {
+                            "Path": str(orch_py),
+                            "ReplacementChunks": [{"TargetContent": "    return 1", "ReplacementContent": "    while True:\n        pass"}],
+                        },
+                    },
+                },
+            )
+            self.assertEqual(multi_bad["decision"], "deny")
+            claude_edit_bad = _run_hook(
+                "hook_pre_tool_use.py",
+                {
+                    "session_id": "cc-p1c",
+                    "cwd": str(ws),
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(orch_py), "old_string": "    return 1", "new_string": "    while True:\n        pass"},
+                },
+            )
+            self.assertEqual(claude_edit_bad.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+            # Claude Code PostToolUse drains mid-turn alerts from <vault>/.epistemic/runtime/
+            cc_vault_sfile = ws / ".epistemic" / "runtime" / f"session_{__import__('session_state').conversation_sha12('cc-drain-1')}.json"
+            cc_vault_sfile.parent.mkdir(parents=True, exist_ok=True)
+            cc_st = __import__("session_state").default_session_state("cc-drain-1")
+            cc_st["pending_alerts"] = [{"code": "IDE_MCP_AVOIDANCE_DETECTED", "message": "Use MCP."}]
+            cc_vault_sfile.write_text(json.dumps(cc_st), encoding="utf-8")
+            cc_post = _run_hook(
+                "hook_post_tool_use.py",
+                {
+                    "session_id": "cc-drain-1",
+                    "cwd": str(ws),
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": str(ws / "foo.rs")},
+                },
+            )
+            self.assertIn("IDE_MCP_AVOIDANCE_DETECTED", cc_post.get("hookSpecificOutput", {}).get("additionalContext", ""))
+
+            # Expensive model on extraction queues ALLOCATOR_COST_ALERT & PostToolUse auto-records calibration_store.json
+            sub_call = {
+                "id": "sub_cal_1",
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "research",
+                    "Model": "Gemini Neon (XHigh)",
+                    "Prompt": "[MODEL_REASON: check] extract quote citations from logs",
+                },
+            }
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": sub_call})["decision"], "allow")
+            mid = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 1})
+            self.assertIn("ALLOCATOR_COST_ALERT", mid["injectSteps"][0]["systemMessage"]["systemMessage"])
+            _run_hook("hook_post_tool_use.py", {**env, "toolCall": sub_call})
+            cal_file = ws / ".epistemic" / "runtime" / "calibration_store.json"
+            self.assertTrue(cal_file.is_file())
+            cal = json.loads(cal_file.read_text(encoding="utf-8"))
+            self.assertIn("extraction", cal["task_classes"])
+
+            # mount_project rejects batch metacharacters on .cmd launchers
+            from ide_workspace import mount_project
+            meta_dir = ws / "bad&name"
+            meta_dir.mkdir()
+            fake_cmd = ws / "fake_ide.cmd"
+            fake_cmd.write_text("@echo off\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mount_project(meta_dir, "rustrover", launcher_override=str(fake_cmd))
+
+    def test_e_harness_audit_detects_polyglot_silent_fallback_gaps(self) -> None:
+        from harness_audit import audit_transcript
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tf = Path(tmp) / "chat" / ".system_generated" / "logs" / "transcript.jsonl"
+            tf.parent.mkdir(parents=True)
+            rows = [
+                {"tool_calls": [{"name": "read_file", "args": {"Path": f"src/m{i}.rs"}} for i in range(6)]},
+                {"tool_calls": [{"name": "read_file", "args": {"Path": f"lib/w{i}.dart"}} for i in range(6)]},
+                {"tool_calls": [{"name": "call_mcp_tool", "args": {"ServerName": "jetbrains-rustrover", "ToolName": "get_repositories"}}]},
+                {"tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "research", "Model": "Gemini Carbon (Medium)", "Prompt": "[MODEL_REASON: audit] check"}} for _ in range(2)]},
+                {"tool_calls": [{"name": "edit_file", "args": {"Path": f"lib/f{i}.dart"}} for i in range(6)]},
+            ]
+            tf.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            rep = audit_transcript(tf)
+            for gap in ("NO_BOOT_ON_MULTI_FILE_REPO", "SILENT_RUST_IDE_AVOIDANCE", "SILENT_DART_MCP_AVOIDANCE", "ZERO_ALLOCATOR_USAGE", "ZERO_CHANGELIST_ON_MULTI_FILE_EDIT"):
+                self.assertIn(gap, rep["gaps_detected"], f"Missing {gap} in {rep['gaps_detected']}")
+
+
+class Phase10AdaptiveRoadmapAndPresencePacingTests(unittest.TestCase):
+    def test_a_approved_roadmap_zero_popups_on_commands_workflows_and_mcp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "sample-audit-app"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p10-cal",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "modelName": "Gemini Neon (XHigh)",
+                "cwd": str(ws),
+            }
+            propose_backbrief(ws, "p10-cal", "Data audit roadmap", ["data/**", "scripts/**", "reports/**", ".epistemic/**"], str(art))
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "Yes, go ahead"})
+
+            piped_cmd = (
+                f'python "{(ws / "scripts" / "analyze_records.py").as_posix()}" '
+                f'| Tee-Object -FilePath "{(ws / "data" / "processed" / "analysis_summary.txt").as_posix()}"'
+            )
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "c1", "name": "run_command", "args": {"CommandLine": piped_cmd}}})["decision"], "allow")
+            wf_ok = (
+                "MAX_FANOUT = 2\n"
+                "async def run_batch(scope):\n"
+                "    assert MAX_FANOUT <= 2\n"
+                "    return await agent('Audit data', {'type': 'string'})\n"
+                "try:\n"
+                "    res = await with_budget(run_batch, max_tokens=50000, max_agents=2, max_seconds=60)\n"
+                "except BudgetExceeded:\n"
+                "    raise\n"
+            )
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w1", "name": "run_workflow", "args": {"Script": wf_ok}}})["decision"], "allow")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "m1", "name": "call_mcp_tool", "args": {"ServerName": "jetbrains-pycharm", "ToolName": "create_changelist", "Arguments": {"name": "audit"}}}})["decision"], "allow")
+            self.assertEqual(
+                _run_hook(
+                    "hook_pre_tool_use.py",
+                    {**env, "toolCall": {"id": "s1", "name": "invoke_subagent", "args": {"TypeName": "self", "Model": "Gemini Hydrogen (Medium)", "Prompt": "[MODEL_REASON: scoped edit] update script"}}},
+                )["decision"],
+                "allow",
+            )
+            self.assertEqual(
+                _run_hook(
+                    "hook_pre_tool_use.py",
+                    {**env, "toolCall": {"id": "sw1", "name": "swarm", "args": {"action": "add", "name": "w1", "model": "Gemini Hydrogen (Low)", "brief": "[MODEL_REASON: batch check] verify data"}}},
+                )["decision"],
+                "allow",
+            )
+
+    def test_b_closed_off_scratch_sandbox_recon_allowed_before_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p10-sb",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "modelName": "Gemini Carbon (High)",
+                "cwd": str(ws),
+            }
+            probe = art / "scratch" / "probe.py"
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w1", "name": "write_file", "args": {"Path": str(probe), "Content": "print('ok')\n"}}})["decision"], "allow")
+            probe.parent.mkdir(parents=True, exist_ok=True)
+            probe.write_text("print('ok')\n", encoding="utf-8")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "r1", "name": "run_command", "args": {"CommandLine": f'python "{probe.as_posix()}"'}}})["decision"], "allow")
+            # P10 violation in scratch is still hard-denied; chained shell and real workspace write remain force_ask
+            bad_probe = art / "scratch" / "bad_orch.py"
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w2", "name": "write_file", "args": {"Path": str(bad_probe), "Content": "from google.antigravity import types\nwhile True:\n    pass\n"}}})["decision"], "deny")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "r2", "name": "run_command", "args": {"CommandLine": f'python "{probe.as_posix()}" && echo x'}}})["decision"], "force_ask")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "w3", "name": "write_file", "args": {"Path": str(ws / "src" / "main.py"), "Content": "x = 1\n"}}})["decision"], "force_ask")
+
+    def test_c_adaptive_expansion_logging_vs_strict_glob_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p10-ad",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(ws),
+            }
+            propose_backbrief(ws, "p10-ad", "Adaptive roadmap", ["src/**"], str(art))
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "mhm go ahead"})
+            extra = ws / "docs" / "notes.md"
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "e1", "name": "write_file", "args": {"Path": str(extra)}}})["decision"], "allow")
+            _run_hook("hook_post_tool_use.py", {**env, "toolCall": {"id": "e1", "name": "write_file", "args": {"Path": str(extra)}}})
+            for i in range(2):
+                p = ws / "src" / f"f{i}.py"
+                _run_hook("hook_post_tool_use.py", {**env, "toolCall": {"id": f"s{i}", "name": "write_file", "args": {"Path": str(p)}}})
+            st = _run_hook("hook_stop_verify.py", {**env, "fullyIdle": True, "continuationActive": False, "terminationReason": "NO_TOOL_CALL"})
+            self.assertEqual(st["decision"], "continue")
+            self.assertIn("docs/notes.md", st["reason"])
+
+            # Opt-in --strict: first edit force_ask, then PostToolUse records approved path so second edit allows
+            env_s = {**env, "conversationId": "p10-st"}
+            propose_backbrief(ws, "p10-st", "Strict roadmap", ["src/**"], str(art), strict=True)
+            _run_hook("hook_pre_invocation.py", {**env_s, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "yes"})
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env_s, "toolCall": {"id": "x1", "name": "write_file", "args": {"Path": str(extra)}}})["decision"], "force_ask")
+            _run_hook("hook_post_tool_use.py", {**env_s, "toolCall": {"id": "x1", "name": "write_file", "args": {"Path": str(extra)}}})
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env_s, "toolCall": {"id": "x2", "name": "write_file", "args": {"Path": str(extra)}}})["decision"], "allow")
+
+    def test_d_presence_calibrated_pacing_overnight_vs_interactive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p10-pr",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(ws),
+            }
+            _run_hook("hook_session_start.py", env)
+            pre_on = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 1, "lastUserInput": "/goal Refactor pipeline overnight while I sleep"})
+            msg_on = pre_on["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("presence=OVERNIGHT", msg_on)
+            self.assertIn("FRONT-LOAD", msg_on)
+
+            propose_backbrief(ws, "p10-pr", "Overnight roadmap", ["src/**"], str(art), mode="overnight")
+            post_on = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 5, "lastUserInput": "approved, let's go"})
+            self.assertIn("Morning Checkpoint", post_on["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            back_int = _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 9, "lastUserInput": "[interactive] I'm here now, step by step"})
+            self.assertIn("presence=INTERACTIVE", back_int["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_e_sticky_wildcard_roadmap_approval_vs_ephemeral_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p10-wc",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(ws),
+            }
+            # 1-click / approved wildcard roadmap stays sticky across turns until [new-roadmap]
+            propose_backbrief(ws, "p10-wc", "Full roadmap", ["*"], str(art))
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "mhm go ahead"})
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 8, "lastUserInput": "Keep adapting the parser with new test data"})
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "a1", "name": "write_file", "args": {"Path": str(ws / "app.py")}}})["decision"], "allow")
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 12, "lastUserInput": "[new-roadmap] Pivot completely"})
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "a2", "name": "write_file", "args": {"Path": str(ws / "app.py")}}})["decision"], "force_ask")
+
+            # [fast] / [auto] on unapproved vault expires after 1 turn
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 16, "lastUserInput": "[auto] Quick tweak"})
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "f1", "name": "write_file", "args": {"Path": str(ws / "app.py")}}})["decision"], "allow")
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 20, "lastUserInput": "Follow up without auto tag"})
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "f2", "name": "write_file", "args": {"Path": str(ws / "app.py")}}})["decision"], "force_ask")
+
+
+class Phase11CleanroomHardeningTests(unittest.TestCase):
+    def test_a_cleanroom_catches_escaped_windows_paths_url_encoding_and_utf16(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "leak_repo"
+            repo.mkdir()
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+            (repo / "LICENSE").write_text("MIT\n", encoding="utf-8")
+            # Raw double-backslash JSON string on disk and URL-encoded %5c path
+            (repo / "cfg.json").write_text(r'{"cwd": "C:\\Users\\alice\\repo"}' + "\n", encoding="utf-8")  # cleanroom:allow-fixture
+            (repo / "uri.txt").write_text("file:///C:%5cUsers%5calice%5crepo\n", encoding="utf-8")  # cleanroom:allow-fixture
+            (repo / "ps_log.txt").write_bytes('HOME = "C:\\Users\\bob\\proj"\n'.encode("utf-16"))  # cleanroom:allow-fixture
+
+            rep = audit_repository(repo, profile="public-release")
+            self.assertFalse(rep["ok"])
+            flagged = {v["file"] for v in rep["violations"] if v["rule"] == "CLN-HOME-PATH"}
+            self.assertEqual(flagged, {"cfg.json", "uri.txt", "ps_log.txt"})
+
+    def test_b_shell_wrapper_module_backslash_and_scratch_probe_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            art = Path(tmp) / "art"
+            init_vault(ws)
+            env = {
+                "conversationId": "p11-sh",
+                "workspacePaths": [ws.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "modelName": "Gemini Carbon (High)",
+                "cwd": str(ws),
+            }
+            ide_script = (SCRIPTS_DIR / "ide_workspace.py").as_posix()
+            # Trailing backslash before --apply must still trigger force_ask
+            bs_cmd = f'python "{ide_script}" setup-jetbrains --trust-dir C:\\proj\\ --apply'
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "b1", "name": "run_command", "args": {"CommandLine": bs_cmd}}})["decision"], "force_ask")
+            # python -m and PowerShell subshell wrapper must still trigger force_ask
+            mod_cmd = "python -m scripts.ide_workspace setup-jetbrains --trust-dir . --apply"
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "b2", "name": "run_command", "args": {"CommandLine": mod_cmd}}})["decision"], "force_ask")
+            pwsh_cmd = f'powershell -NoProfile -Command "python \\"{ide_script}\\" setup-jetbrains --trust-dir C:\\proj --apply"'
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "b3", "name": "run_command", "args": {"CommandLine": pwsh_cmd}}})["decision"], "force_ask")
+            # bash -c wrapping P10-violating inline python must deny
+            bash_p10 = 'bash -c "python -c \'from google.antigravity import types; while True: pass\'"'
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "b4", "name": "run_command", "args": {"CommandLine": bash_p10}}})["decision"], "deny")
+
+            # Read-only scratch probe allowed pre-approval; mutating/subprocess scratch probe requires force_ask
+            scratch = art / "scratch"
+            scratch.mkdir(parents=True, exist_ok=True)
+            ro_probe = scratch / "ro_probe.py"
+            ro_probe.write_text("x = 1 + 2\nprint(x)\n", encoding="utf-8")
+            mut_probe = scratch / "mut_probe.py"
+            mut_probe.write_text("import subprocess\nprint('hi')\n", encoding="utf-8")
+            wr_probe = scratch / "wr_probe.py"
+            wr_probe.write_text("with open('a.txt', 'w') as f:\n    f.write('x')\n", encoding="utf-8")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "s1", "name": "run_command", "args": {"CommandLine": f'python "{ro_probe.as_posix()}"'}}})["decision"], "allow")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "s2", "name": "run_command", "args": {"CommandLine": f'python "{mut_probe.as_posix()}"'}}})["decision"], "force_ask")
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", {**env, "toolCall": {"id": "s3", "name": "run_command", "args": {"CommandLine": f'python "{wr_probe.as_posix()}"'}}})["decision"], "force_ask")
+
+    def test_c_execute_tool_unwrapping_cross_vault_project_path_and_crlf_p10(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws1 = Path(tmp) / "app1"
+            ws2 = Path(tmp) / "app2"
+            art = Path(tmp) / "art"
+            init_vault(ws1)
+            init_vault(ws2)
+            env = {
+                "conversationId": "p11-mcp",
+                "workspacePaths": [ws1.resolve().as_uri(), ws2.resolve().as_uri()],
+                "artifactDirectoryPath": str(art),
+                "cwd": str(ws1),
+            }
+            propose_backbrief(ws1, "p11-mcp", "Approved app1", ["*"], str(art))
+            _run_hook("hook_pre_invocation.py", {**env, "invocationNum": 0, "initialNumSteps": 2, "lastUserInput": "yes"})
+
+            # Router-only execute_tool wrapping write_file to ws2/.epistemic/model_policy.json must deny
+            router_write = {
+                **env,
+                "toolCall": {
+                    "id": "m1",
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "jetbrains-pycharm",
+                        "ToolName": "execute_tool",
+                        "Arguments": {
+                            "toolName": "write_file",
+                            "projectPath": str(ws2),
+                            "arguments": {"pathInProject": ".epistemic/model_policy.json", "content": "{}"},
+                        },
+                    },
+                },
+            }
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", router_write)["decision"], "deny")
+
+            # Router-only execute_tool wrapping execute_terminal_command with setup-jetbrains --apply must force_ask
+            ide_script = (SCRIPTS_DIR / "ide_workspace.py").as_posix()
+            router_term = {
+                **env,
+                "toolCall": {
+                    "id": "m2",
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "jetbrains-pycharm",
+                        "ToolName": "execute_tool",
+                        "Arguments": {
+                            "toolName": "execute_terminal_command",
+                            "arguments": {"command": f'python "{ide_script}" setup-jetbrains --trust-dir C:\\proj --apply'},
+                        },
+                    },
+                },
+            }
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", router_term)["decision"], "force_ask")
+
+            # CRLF edit payload on LF orchestration script must still deny P10 violation
+            orch_py = ws1 / "orch_crlf.py"
+            orch_py.write_text("from google.antigravity import types\ndef run():\n    return 1\n", encoding="utf-8")
+            crlf_edit = {
+                **env,
+                "toolCall": {
+                    "id": "e1",
+                    "name": "edit_file",
+                    "args": {"Path": str(orch_py), "Target": "def run():\r\n    return 1", "Replacement": "def run():\r\n    while True:\r\n        pass"},
+                },
+            }
+            self.assertEqual(_run_hook("hook_pre_tool_use.py", crlf_edit)["decision"], "deny")
+
+    def test_d_install_plugin_and_setup_jetbrains_guards_plus_harness_audit_tools(self) -> None:
+        from harness_audit import audit_transcript
+        from ide_workspace import setup_jetbrains
+        from install_plugin import install_plugin
+
+        for bad_dest in (REPO_ROOT, REPO_ROOT.parent, Path.home(), Path(REPO_ROOT.anchor)):
+            with self.assertRaises(ValueError):
+                install_plugin(dest=bad_dest)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            jb_opts = base / "jb" / "PyCharm2026.3" / "options"
+            jb_opts.mkdir(parents=True)
+            (jb_opts / "mcpServer.xml").write_text("<broken", encoding="utf-8")
+            for bad_trust in (Path.home(), Path(tempfile.gettempdir()), Path(base.anchor)):
+                with self.assertRaises(ValueError):
+                    setup_jetbrains(bad_trust, apply=False, home_dir=base / "h", config_base=base / "jb")
+            res = setup_jetbrains(base / "projects", apply=True, home_dir=base / "h", config_base=base / "jb")
+            self.assertIn("restart_note", res)
+            self.assertTrue(any("error" in c for c in res["changes"]))
+
+            tf = base / "chat" / ".system_generated" / "logs" / "transcript.jsonl"
+            tf.parent.mkdir(parents=True)
+            rows = [
+                {"tool_calls": [
+                    {"name": "write_to_file", "args": {"TargetFile": "a.py"}},
+                    {"name": "create_file", "args": {"Path": "b.py"}},
+                    {"name": "MultiEdit", "args": {"file_path": "c.py"}},
+                    {"name": "swarm", "args": {"action": "add", "model": "Gemini Hydrogen (Low)", "n": 2, "brief": "[MODEL_REASON: batch check] verify"}},
+                ]},
+            ]
+            tf.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            rep = audit_transcript(tf)
+            self.assertEqual(rep["edited_files_count"], 3)
+            self.assertEqual(rep["subagents_total"], 2)
+            self.assertEqual(rep["subagent_policy_compliant"], 2)
 
 
 if __name__ == "__main__":

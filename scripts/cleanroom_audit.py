@@ -48,8 +48,8 @@ SENSITIVE_FILENAMES_RE = re.compile(
 )
 
 WORKSTATION_PATH_RE = re.compile(
-    r"(?:[A-Z]:[/\\]Users[/\\][A-Za-z0-9_.\-]+|/Users/[A-Za-z0-9_.\-]+/|/home/[A-Za-z0-9_.\-]+/|"
-    r"file:///[A-Z]:/Users/[A-Za-z0-9_.\-]+)",
+    r"(?:(?:file:///+)?[A-Z]:(?:[/\\]+|%5c|%2f)Users(?:[/\\]+|%5c|%2f)[A-Za-z0-9_.\-]+|"
+    r"/Users/[A-Za-z0-9_.\-]+/|/home/[A-Za-z0-9_.\-]+/)",
     re.IGNORECASE,
 )
 SECRET_RE = re.compile(
@@ -67,9 +67,23 @@ def _is_binary_file(path: Path) -> bool:
     try:
         with path.open("rb") as fh:
             chunk = fh.read(8192)
+        if chunk.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return False
         return b"\x00" in chunk
     except OSError:
         return True
+
+
+def _read_text_for_scan(path: Path) -> str | None:
+    if _is_binary_file(path):
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="ignore")
+    return raw.decode("utf-8", errors="ignore")
 
 
 def _is_link_or_junction(path: Path) -> bool:
@@ -196,10 +210,9 @@ def _check_file_content(
         if ps_err:
             violations.append({"severity": "P0", "rule": "CLN-PS1-AST", "file": rel, "message": ps_err})
 
-    if _is_binary_file(fp):
+    text = _read_text_for_scan(fp)
+    if text is None:
         return
-
-    text = fp.read_text(encoding="utf-8", errors="ignore")
     if rel.startswith("tests/"):
         scan_text = "\n".join(line for line in text.splitlines() if FIXTURE_EXEMPT_MARKER not in line)
     else:

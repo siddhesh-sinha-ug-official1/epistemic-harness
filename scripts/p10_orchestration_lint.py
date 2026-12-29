@@ -58,9 +58,10 @@ def _detect_orchestration_tree(tree: ast.AST, workflow_mode: bool = False) -> tu
         elif isinstance(node, ast.Call):
             cname = _call_name(node.func)
             call_names.add(cname)
-            if cname in SDK_CONFIG_CLASSES or cname in {"run_workflow", "invoke_subagent", "start_subagent"}:
+            is_bare = isinstance(node.func, ast.Name)
+            if cname in SDK_CONFIG_CLASSES or (is_bare and cname in {"run_workflow", "invoke_subagent", "start_subagent"}):
                 has_sdk = True
-    is_wf = "with_budget" in call_names or ("agent" in call_names and bool(call_names & {"parallel", "pipeline", "phase"}))
+    is_wf = "with_budget" in call_names
     return (has_sdk or is_wf), is_wf
 
 

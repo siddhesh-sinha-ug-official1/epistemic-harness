@@ -1,4 +1,4 @@
-# Epistemic Harness (`v0.4.1`)
+# Epistemic Harness (`v0.5.0`)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
@@ -10,11 +10,11 @@ In short, Epistemic Harness stops long AI coding sessions from losing constraint
 
 1. **Epistemic Grounding & 4-State Audit Hygiene**: Pre-training weights are treated strictly as `UNVERIFIED_PRIOR`. Claims are verified against primary sources stored as immutable verbatim `ALCOA+` cards (`.epistemic/raw/SRC-*.md` + offline snapshots), surfacing `PRIOR vs. EVIDENCE` tensions (`ALIGNED`, `TEMPORAL_UPDATE`, `SOURCE_CONFLICT`, `PREMISE_CONFLICT`) and classifying audited artifacts into `VERIFIED_THEOREM`, `VALID_SPEC_OR_DEFINITION`, `REFUTED_CLAIM`, or `OPEN_FRONTIER` so valid definitions are never discarded alongside failed claims.
 2. **L1 Atlas Demand Paging & Multi-App Isolation**: `.epistemic/atlas.json` (JSONC-tolerant, `<= 64` entries / `<= 24,000` bytes) maps canonical IDs and synonym aliases with lockfile auto-IDs, per-app sticky Backbrief scopes (`vault_scopes`), and `O(1)` cross-chat UUID vault resolution.
-3. **Analogy De-Literalization & Scope-Bound Backbrief Gate**: Before workspace mutations, Backbrief intake explicitly separates **Hard Constraints** from **Cross-Domain Analogies**, extracts the underlying structural mechanism, and explores idiomatic target-domain designs before requesting approval (`PreToolUse` `"force_ask"` + artifact **Proceed** / `PostToolUse` promotion, while keeping read-only file and IDE MCP inspection tools unblocked).
+3. **One-Shot Roadmap Approval, Sandbox Recon & Presence-Calibrated Pacing**: Before workspace mutations, intake separates **Hard Constraints** from **Cross-Domain Analogies** and allows read-only inspection plus closed-off `<artifactDirectoryPath>/scratch/` probe scripts immediately. Once you approve the Roadmap once (`propose-backbrief`, or `[fast]`/`[auto]`), edits, `run_command`, `run_workflow`, MCP tools, and compliant subagents run **popup-free** (Turbo-compatible), adapting smoothly to new empirical findings and surfacing path expansions or forks in one batched Checkpoint (`--strict` opts into hard glob fencing; host `setup-jetbrains --apply` always confirms). Presence cues (`/goal`, `[overnight]`) shift pacing to front-load upfront questions and defer only irreversible forks to a Morning Checkpoint.
 4. **Generalized $N$-Model Pareto Capability Allocator (`scripts/model_allocator.py`)**:
    - Policy-driven hard enforcement (`eval/model_policy.json`) banning omitted `Model`, `model="inherit"`, configurable denied legacy model patterns, and monoculture `type="self"` "independent" audits, while requiring explicit `[MODEL_REASON: ...]` justifications.
    - Online Bayesian calibration (`eval/calibration_store.json`), small-chunk **Canary Calibration** with multi-family Pareto equivalence pruning for recurring batches, utility pre-routing (`arXiv:2410.10347` + `AutoMix` $R = P - \lambda C$) for one-off tasks, clean-slate rollback + sandbox-verified Failure Packets (`SuperScout`), and diminishing-returns / `2-strike` optimal stopping.
-5. **Deterministic IDE MCP & Snapshot Changelist Bridge (`scripts/changelist_ledger.py`)**: Auto-detects JetBrains MCP (`PyCharm`, `IntelliJ IDEA`, `RustRover` — native `create_changelist`/`get_changelists` + PSI `search_symbol`/`analyze_calls`/`get_file_problems` + Router-only `execute_tool`), `flutter_dart-mcp-server`, and local 0-token CLIs (`ruff`, `git`, `cargo`, `dart`), with clean snapshot/Git rollback fallback for headless CLIs.
+5. **Live Multi-Project IDE MCP Pooling & Anti-Fallback Guards (`scripts/ide_workspace.py`, `scripts/changelist_ledger.py`, `scripts/harness_audit.py`)**: Queries running JetBrains 2026.3 MCP HTTP servers (`RustRover`, `PyCharm`, `IntelliJ IDEA`) for exact open projects (distinguishing real mounted roots from `*Home` placeholders like `PyCharmHome`/`RustRoverHome`), detects polyglot sub-roots (`native/Cargo.toml` + `pubspec.yaml` for `flutter_dart-mcp-server` dynamic `roots`), manages single-JVM per-conversation leases (`mount`/`release`), offers dry-run-first `setup-jetbrains`, enforces mid-turn anti-fallback alerts, and scores real chat compliance via `harness_audit.py`.
 6. **Two-Mode Lifecycle Isolation (`in-house-build` vs. `cleanroom-ship`)**: Keeps private prototyping (`.epistemic/` memory, prior-chat handoffs, EGM spec-hardening, vertical-slice torture tests) strictly separated from final public GitHub release (`cleanroom-ship` in a fresh chat gated by 0-token `scripts/cleanroom_audit.py`).
 7. **NASA JPL Power-of-10 Orchestration Safety (`scripts/p10_orchestration_lint.py` + `orchestration/safe_agy_runner.py`)**: Static AST verification + runtime circuit breakers and idempotency ledgers for Python SDK and `run_workflow` scripts.
 
@@ -25,7 +25,7 @@ In short, Epistemic Harness stops long AI coding sessions from losing constraint
 ```text
 epistemic-harness/
 ├── .github/workflows/ci.yml            # SHA-pinned multi-OS verification workflow
-├── plugin.json                         # Antigravity plugin manifest (v0.4.1)
+├── plugin.json                         # Antigravity plugin manifest (v0.5.0)
 ├── hooks.json                          # Antigravity lifecycle hooks
 ├── LICENSE                             # GNU Affero General Public License v3.0
 ├── LICENSE-EXCEPTIONS.md               # User Workspace & Generated Output Exception + Commercial License
@@ -50,6 +50,8 @@ epistemic-harness/
 │   ├── vault_cli.py & vault_lint.py    # Deterministic vault CLI & ALCOA+ verbatim/snapshot linter
 │   ├── model_allocator.py              # Generalized N-model Pareto allocator & policy validator
 │   ├── changelist_ledger.py            # 3-tier IDE MCP & Git/snapshot changelist bridge
+│   ├── ide_workspace.py                # Live JetBrains/Dart MCP discovery, leases & setup-jetbrains
+│   ├── harness_audit.py                # Zero-token transcript scorecard for hook/MCP compliance
 │   ├── cleanroom_audit.py              # 0-token pre-release privacy/AST/license/no-sorry gate
 │   ├── p10_orchestration_lint.py       # Static Python AST verifier for SDK & run_workflow
 │   ├── install_plugin.py               # Deterministic global installer + SHA-256 verifier
@@ -83,7 +85,9 @@ python scripts/vault_lint.py --root ./my-project --verify-local-quotes
 
 # 3. Run allocator calibration benchmark & IDE MCP detection
 python eval/benchmark_allocator.py
+python scripts/ide_workspace.py inspect --root ./my-project
 python scripts/changelist_ledger.py detect
+python scripts/harness_audit.py --recent 10
 
 # 4. Run 0-token cleanroom hygiene audit (public-release or plugin-dev)
 python scripts/cleanroom_audit.py --root . --profile public-release

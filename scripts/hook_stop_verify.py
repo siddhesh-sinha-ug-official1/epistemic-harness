@@ -17,8 +17,10 @@ from session_state import (
     load_session_state,
     normalize_hook_payload,
     normalize_uri_or_path,
+    queue_session_alert,
     resolve_session_file,
     save_session_state,
+    update_session_state,
 )
 from vault_lint import lint_vault
 
@@ -35,7 +37,42 @@ def handle_stop_verify(payload: dict[str, Any]) -> dict[str, Any]:
     pre_sfile = resolve_session_file(payload, None)
     pre_state = load_session_state(pre_sfile, conv_id)
     workspaces = discover_all_vault_workspaces(payload, state=pre_state)
+    if pre_sfile is None:
+        pre_sfile = resolve_session_file(payload, workspaces[0]) if workspaces else resolve_session_file(payload, None, allow_temp_fallback=True)
+        pre_state = load_session_state(pre_sfile, conv_id)
+    tel = pre_state.get("turn_telemetry") if isinstance(pre_state.get("turn_telemetry"), dict) else {}
+
+    # 0. Surface unresolved IDE MCP failures ONLY when the agent subsequently fell back silently
+    fallback_happened = (
+        int(tel.get("raw_code_reads", 0)) > 0
+        or int(tel.get("shell_search_cmds", 0)) > 0
+        or len(pre_state.get("mutated_files") or []) > 0
+        or len(tel.get("non_vault_mutated_files") or []) > 0
+    )
+    if tel.get("unresolved_ide_mcp_error") is True and fallback_happened and not pre_state.get("ide_mcp_error_stop_fired"):
+        update_session_state(pre_sfile, conv_id, lambda s: s.__setitem__("ide_mcp_error_stop_fired", True))
+        return {
+            "decision": "continue",
+            "reason": (
+                "Epistemic Harness Do-Confirm Check: An IDE MCP call failed earlier this turn and was followed by "
+                "raw file/shell fallbacks without a subsequent working MCP call. Explicitly report the failure and ask "
+                "the user whether to mount/reconnect or waive IDE MCP."
+            ),
+        }
+
     if not workspaces:
+        nv_roots = list(pre_state.get("non_vault_project_roots") or [])
+        nv_muts = list(tel.get("non_vault_mutated_files") or [])
+        if nv_roots and len(nv_muts) >= 3 and not pre_state.get("non_vault_init_reminded"):
+            def _mark_nv_reminded(s: dict[str, Any]) -> None:
+                s["non_vault_init_reminded"] = True
+                queue_session_alert(
+                    s,
+                    "NON_VAULT_INIT_SUGGESTION",
+                    f"{len(nv_muts)} files mutated in multi-file repo '{Path(nv_roots[0]).name}' without `.epistemic/` (skip on cleanroom staging trees).",
+                )
+
+            update_session_state(pre_sfile, conv_id, _mark_nv_reminded)
         return {"decision": "stop"}
 
     sfile = pre_sfile or resolve_session_file(payload, workspaces[0])
@@ -91,16 +128,21 @@ def handle_stop_verify(payload: dict[str, Any]) -> dict[str, Any]:
 
     # 2. Per-vault shift-handoff reminder on multi-file milestones (>= 3 files) or long sessions (>= 1 file at stepIdx >= 35)
     step_idx = int(payload.get("stepIdx") or 0)
+    exp_map = state.get("adaptive_expansions") if isinstance(state.get("adaptive_expansions"), dict) else {}
     for vk, v_muts in muts_by_vault.items():
         ws = vault_by_key[vk]
         was_touched = (vk in touched_vault_set) or legacy_touched
         if not was_touched and (len(v_muts) >= 3 or (len(v_muts) >= 1 and step_idx >= 35)):
+            ad_paths = [str(x) for x in (exp_map.get(vk) or []) if str(x).strip()]
+            ad_note = ""
+            if ad_paths:
+                ad_note = f" Include {len(ad_paths)} adaptive path expansion(s) ({', '.join(ad_paths[:5])}) in the Checkpoint."
             return {
                 "decision": "continue",
                 "reason": (
                     f"Epistemic Harness Do-Confirm Check [{ws.name}]: {len(v_muts)} workspace file(s) mutated "
                     f"(stepIdx={step_idx}) without updating `{ws.name}/.epistemic/active_state.md` or logging a "
-                    f"decision record in `{ws.name}/.epistemic/decisions/`. Update shift-handoff state before concluding."
+                    f"decision record in `{ws.name}/.epistemic/decisions/`. Update shift-handoff state before concluding.{ad_note}"
                 ),
             }
 

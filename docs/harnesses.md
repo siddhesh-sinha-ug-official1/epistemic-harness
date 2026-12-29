@@ -10,7 +10,7 @@
 | **Claude Code** (`v2.1.277+`) | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, root `AGENTS.md` | `skills/` (via manifest) | `.claude-plugin/hooks/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) + `.claude-plugin/agents/` | `claude_code` (`haiku` / `sonnet` / `opus` — edit `eval/model_policy.json`) |
 | **OpenAI Codex** | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, `AGENTS.md` | `skills/` (`.agents/skills/` compatible) | CLI scripts invoked directly (`vault_cli.py`, `model_allocator.py`, `cleanroom_audit.py`) | `codex_cli` |
 | **Cursor** | `.cursor/rules/epistemic-harness.mdc`, `AGENTS.md` | `skills/` (`.agents/skills/` compatible) | CLI scripts + Cursor rule contract | Customize in `eval/model_policy.json` |
-| **Web Chats (Gems / ChatGPT / Claude.ai)** | `portable_gem/` | `universal_production_prompt_v5.md` + `01_system_gem_instruction.md` | Prompt-level Mode 3 User-Relay Loop | Manual model selection |
+| **Web Chats (Gems / ChatGPT / Claude.ai)** | `portable_gem/` | `universal_production_prompt_v5.md` + `01_system_gem_instruction.md` | Prompt-level Runtime 3 User-Relay Loop | Manual model selection |
 
 ## Quick Activation by Harness
 
@@ -32,10 +32,15 @@ IDE MCP servers let lower-cost models navigate codebases semantically (`search_s
 1. **JetBrains IDEs (2025.2+ / 2026+)**:
    - Enable the built-in MCP server in `Settings | Tools | MCP Server` (or `Settings | AI | MCP Server`).
    - Enable **Router-only mode** (`execute_tool`) for low-cost executors so unused tool schemas do not bloat context windows.
-   - Verify live detection and capability tier:
+   - Verify live detection, exact mounted project status (`MOUNTED` vs `IDLE_AT_HOME` vs `WRONG_PROJECT_OPEN` vs `DART_DYNAMIC_ROOT`), and capability tier:
      ```powershell
+     python scripts/ide_workspace.py inspect --root "<workspace>"
+     python scripts/ide_workspace.py setup-jetbrains --trust-dir "<parent_dir>"   # dry-run preview; add --apply to write XML with .bak backups
      python scripts/changelist_ledger.py detect
+     python scripts/harness_audit.py --recent 10
      ```
+   - **JetBrains 2026.3 Home Windows & Single-JVM Multi-Project Windows**: `PyCharmHome`, `RustRoverHome`, and `IntelliJIdeaHome` are idle Home placeholders, not mounted codebases. Opening 5 separate projects in RustRover/PyCharm opens 5 frames inside the **same 1 JVM process** (each tool call disambiguated by `projectPath`). Use `ide_workspace.py mount --ide rustrover --root "<project>"` and `release --ide rustrover --root "<project>" --close-window` rather than silently falling back to raw terminal reads.
+   - **Dart/Flutter Dynamic Roots**: Call `flutter_dart-mcp-server` `roots(command="add", uris=["file:///..."])` when a workspace contains `pubspec.yaml`.
 2. **Fallback Levels (`changelist_ledger.py`)**:
    - **Level 1 (`LEVEL_1_JETBRAINS_NATIVE_CHANGELIST`)**: Live JetBrains MCP exposing `create_changelist`/`get_changelists` + PSI tools.
    - **Level 2 (`LEVEL_2_IDE_PSI_WITH_LEDGER`)**: Live IDE MCP with PSI tools (e.g., JetBrains 2025.2+ or `flutter_dart-mcp-server`) paired with `changelist_ledger.py` snapshot/Git isolation.
