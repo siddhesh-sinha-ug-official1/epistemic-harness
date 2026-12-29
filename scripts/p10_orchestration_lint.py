@@ -53,7 +53,11 @@ def _detect_orchestration_tree(tree: ast.AST, workflow_mode: bool = False) -> tu
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             imported = {a.name for a in node.names}
-            if mod.startswith("google.antigravity") or (imported & (SDK_CONFIG_CLASSES | {"BudgetConfig"})):
+            if (
+                mod.startswith("google.antigravity")
+                or (mod == "google" and "antigravity" in imported)
+                or (imported & (SDK_CONFIG_CLASSES | {"BudgetConfig"}))
+            ):
                 has_sdk = True
         elif isinstance(node, ast.Call):
             cname = _call_name(node.func)
@@ -61,6 +65,10 @@ def _detect_orchestration_tree(tree: ast.AST, workflow_mode: bool = False) -> tu
             is_bare = isinstance(node.func, ast.Name)
             if cname in SDK_CONFIG_CLASSES or (is_bare and cname in {"run_workflow", "invoke_subagent", "start_subagent"}):
                 has_sdk = True
+            elif cname == "import_module" and node.args:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str) and arg0.value.startswith("google.antigravity"):
+                    has_sdk = True
     is_wf = "with_budget" in call_names
     return (has_sdk or is_wf), is_wf
 
@@ -219,7 +227,9 @@ def _is_bounded_fanout_expr(expr: ast.AST, bounded_vars: set[str], int_consts: d
         return True
     if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice) and expr.slice.upper is not None:
         bound_val = _eval_bounded_int(expr.slice.upper, int_consts)
-        return bound_val is not None and 1 <= bound_val <= 16
+        lower_ok = expr.slice.lower is None or ((lv := _eval_bounded_int(expr.slice.lower, int_consts)) is not None and lv >= 0)
+        step_ok = expr.slice.step is None or ((sv := _eval_bounded_int(expr.slice.step, int_consts)) is not None and sv > 0)
+        return bound_val is not None and 1 <= bound_val <= 16 and lower_ok and step_ok
     return False
 
 

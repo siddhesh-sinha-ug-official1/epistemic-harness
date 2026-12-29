@@ -13,6 +13,8 @@ description: >-
 
 # In-House Build Mode (Mode 1 — Private Dev Workspace)
 
+> **Complexity Contract** — *When to skip:* 1–2 file typo/config edits or single-question lookups. *Expected overhead:* low (0-token recon + optional 1-shot Roadmap). *Lightweight fallback:* skip canary calibration and changelist isolation for `< 5`-file edits; run tests/linters directly.
+
 Use this workflow inside your **private development chat** to build, debug, and harden software rapidly without leaking internal artifacts into public release branches or wasting frontier model tokens on mechanical work.
 
 ## 1. Analogy De-Literalization & Grounded Intake (Zero Repo Edits)

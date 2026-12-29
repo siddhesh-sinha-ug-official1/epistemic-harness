@@ -126,23 +126,33 @@ def handle_stop_verify(payload: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
 
-    # 2. Per-vault shift-handoff reminder on multi-file milestones (>= 3 files) or long sessions (>= 1 file at stepIdx >= 35)
+    # 2. Per-vault shift-handoff reminder on multi-file milestones (>= 3 files), long sessions (>= 1 file at stepIdx >= 35), or added suppressions
     step_idx = int(payload.get("stepIdx") or 0)
     exp_map = state.get("adaptive_expansions") if isinstance(state.get("adaptive_expansions"), dict) else {}
+    vmut_map = state.get("verifier_mutations") if isinstance(state.get("verifier_mutations"), dict) else {}
+    sup_map = state.get("suppression_markers") if isinstance(state.get("suppression_markers"), dict) else {}
     for vk, v_muts in muts_by_vault.items():
         ws = vault_by_key[vk]
         was_touched = (vk in touched_vault_set) or legacy_touched
-        if not was_touched and (len(v_muts) >= 3 or (len(v_muts) >= 1 and step_idx >= 35)):
+        v_touched = [str(x) for x in (vmut_map.get(vk) or []) if str(x).strip()]
+        s_added = [str(x) for x in (sup_map.get(vk) or []) if str(x).strip()]
+        if not was_touched and (len(v_muts) >= 3 or (len(v_muts) >= 1 and step_idx >= 35) or bool(s_added)):
             ad_paths = [str(x) for x in (exp_map.get(vk) or []) if str(x).strip()]
-            ad_note = ""
+            notes: list[str] = []
             if ad_paths:
-                ad_note = f" Include {len(ad_paths)} adaptive path expansion(s) ({', '.join(ad_paths[:5])}) in the Checkpoint."
+                notes.append(f"Include {len(ad_paths)} adaptive path expansion(s) ({', '.join(ad_paths[:5])}) in the Checkpoint.")
+            if v_touched or s_added:
+                notes.append(
+                    f"Verifier files touched: {', '.join(v_touched[:4]) or 'none'}; "
+                    f"suppressions added: {', '.join(s_added[:4]) or 'none'} — justify under Rule 5 in Checkpoint."
+                )
+            extra = (" " + " ".join(notes)) if notes else ""
             return {
                 "decision": "continue",
                 "reason": (
                     f"Epistemic Harness Do-Confirm Check [{ws.name}]: {len(v_muts)} workspace file(s) mutated "
                     f"(stepIdx={step_idx}) without updating `{ws.name}/.epistemic/active_state.md` or logging a "
-                    f"decision record in `{ws.name}/.epistemic/decisions/`. Update shift-handoff state before concluding.{ad_note}"
+                    f"decision record in `{ws.name}/.epistemic/decisions/`. Update shift-handoff state before concluding.{extra}"
                 ),
             }
 
@@ -156,7 +166,8 @@ def main() -> int:
         norm, dialect = normalize_hook_payload(payload if isinstance(payload, dict) else {})
         out = handle_stop_verify(norm)
         print(json.dumps(format_stop_response(dialect, out)))
-    except Exception:
+    except Exception as exc:
+        print(f"[epistemic-harness Stop error] {exc}", file=sys.stderr)
         print(json.dumps({"decision": "stop"}))
     return 0
 

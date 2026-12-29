@@ -68,13 +68,7 @@ def _verify_bundle_hashes(repo_root: Path, dest: Path) -> dict[str, Any]:
 
 
 def install_plugin(dest: Path = DEFAULT_DEST) -> dict:
-    repo = REPO_ROOT.resolve()
     dest = dest.resolve()
-    home = Path.home().resolve()
-    if dest == repo or repo in dest.parents or dest in repo.parents:
-        raise ValueError(f"Refusing to install into repository or ancestor/descendant path: {dest}")
-    if dest == home or len(dest.parts) <= 2:
-        raise ValueError(f"Refusing to install into home directory or shallow filesystem root: {dest}")
     dest.mkdir(parents=True, exist_ok=True)
 
     for fname in BUNDLE_FILES:

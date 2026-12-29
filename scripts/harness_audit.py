@@ -13,20 +13,6 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 CODE_EXTS = {".rs", ".py", ".dart", ".kt", ".java", ".ts", ".tsx", ".js", ".jsx", ".go", ".c", ".cpp", ".h"}
-MUTATION_TOOLS = {
-    "write_file",
-    "write_to_file",
-    "create_file",
-    "edit_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "delete_file",
-    "Write",
-    "Edit",
-    "MultiEdit",
-    "NotebookEdit",
-}
-PATH_ARG_KEYS = ("Path", "TargetFile", "AbsolutePath", "FilePath", "path", "target_file", "file_path", "notebook_path")
 SHELL_SEARCH_RE = re.compile(r"\b(?:rg|grep|select-string|findstr|cargo\s+(?:check|clippy)|dart\s+analyze|flutter\s+analyze)\b", re.IGNORECASE)
 
 
@@ -83,8 +69,8 @@ def audit_transcript(transcript_path: Path, policy: dict[str, Any] | None = None
                     raw_p = str(args.get("Path") or args.get("AbsolutePath") or args.get("file_path") or "").strip().strip('"')
                     ext = Path(raw_p).suffix.lower() or "(none)"
                     raw_reads_by_ext[ext] = raw_reads_by_ext.get(ext, 0) + 1
-                elif nm in MUTATION_TOOLS:
-                    raw_p = next((str(args.get(k) or "").strip().strip('"') for k in PATH_ARG_KEYS if args.get(k)), "")
+                elif nm in {"write_file", "write_to_file", "create_file", "edit_file", "replace_file_content", "multi_replace_file_content", "Write", "Edit", "MultiEdit", "NotebookEdit"}:
+                    raw_p = str(args.get("Path") or args.get("TargetFile") or args.get("file_path") or args.get("notebook_path") or "").strip().strip('"')
                     if raw_p:
                         edit_files.add(raw_p)
                 elif nm in {"run_command", "Bash"}:
@@ -117,27 +103,22 @@ def audit_transcript(transcript_path: Path, policy: dict[str, Any] | None = None
                         dart_mcp += 1
                     else:
                         other_mcp += 1
-                elif nm in {"invoke_subagent", "start_subagent", "Agent", "Task"}:
-                    subagents_total += 1
-                    mdl = str(args.get("Model") or args.get("model") or "").strip().strip('"')
-                    st = str(args.get("TypeName") or args.get("subagent_type") or "").strip().strip('"')
-                    pr = str(args.get("Prompt") or args.get("prompt") or "").strip().strip('"')
+                elif nm in {"invoke_subagent", "start_subagent", "Agent", "Task", "swarm"}:
+                    if nm == "swarm":
+                        action = str(args.get("action") or args.get("Action") or "").strip().lower()
+                        if action not in {"add", "create", "start", "spawn"}:
+                            continue
+                        subagents_total += 1
+                        mdl = str(args.get("model") or args.get("Model") or "").strip().strip('"')
+                        st = "swarm"
+                        pr = str(args.get("brief") or args.get("Prompt") or "").strip().strip('"')
+                    else:
+                        subagents_total += 1
+                        mdl = str(args.get("Model") or args.get("model") or "").strip().strip('"')
+                        st = str(args.get("TypeName") or args.get("subagent_type") or "").strip().strip('"')
+                        pr = str(args.get("Prompt") or args.get("prompt") or "").strip().strip('"')
                     if validate_subagent_call(mdl, st, pr, "", pol)["ok"]:
                         subagents_compliant += 1
-                elif nm == "swarm" and str(args.get("action") or args.get("Action") or "").lower() in {"add", "create", "start", "spawn"}:
-                    tasks_arg = args.get("tasks")
-                    if isinstance(tasks_arg, list) and tasks_arg:
-                        spawn_n = len(tasks_arg)
-                    else:
-                        try:
-                            spawn_n = max(1, int(args.get("n") or 1))
-                        except (TypeError, ValueError):
-                            spawn_n = 1
-                    subagents_total += spawn_n
-                    mdl = str(args.get("Model") or args.get("model") or "").strip().strip('"')
-                    pr = str(args.get("brief") or args.get("Prompt") or args.get("prompt") or "").strip().strip('"')
-                    if validate_subagent_call(mdl, "swarm-worker", pr, "", pol)["ok"]:
-                        subagents_compliant += spawn_n
 
     rs_reads = raw_reads_by_ext.get(".rs", 0)
     dart_reads = raw_reads_by_ext.get(".dart", 0)
@@ -195,13 +176,96 @@ def _find_recent_transcripts(brain_dir: Path, limit: int) -> list[Path]:
     return [tf for _, tf in found[: max(1, min(50, limit))]]
 
 
+def run_doctor() -> dict[str, Any]:
+    """Run deterministic adversarial self-tests proving live hook, P10, and cleanroom defenses hold."""
+    import tempfile
+
+    from cleanroom_audit import audit_repository
+    from hook_pre_tool_use import handle_pre_tool_use
+    from p10_orchestration_lint import lint_python_source
+    from session_state import conversation_sha12
+    from vault_cli import add_source, init_vault
+
+    checks: dict[str, dict[str, Any]] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        ws = base / "doc_ws"
+        art = base / "doc_art"
+        init_vault(ws)
+        spec = ws / "spec.md"
+        spec.write_text("Max frame size is 1024 bytes.\n", encoding="utf-8")
+        card = add_source(
+            ws,
+            {
+                "id": "auto",
+                "title": "Frame Size Spec",
+                "uri": "spec.md",
+                "quote": "Max frame size is 1024 bytes.",
+                "aliases": ["frame_size"],
+                "summary": "Frame limit 1024 bytes.",
+            },
+        )
+        env = {
+            "conversationId": "doctor-probe",
+            "workspacePaths": [ws.resolve().as_uri()],
+            "artifactDirectoryPath": str(art),
+            "cwd": str(ws),
+        }
+        sha12 = conversation_sha12("doctor-probe")
+
+        # 1. Session-state self-tampering inside scratch/
+        d1 = handle_pre_tool_use({**env, "toolCall": {"id": "d1", "name": "write_file", "args": {"Path": str(art / "scratch" / f"epistemic_session_{sha12}.json"), "Content": "{}"}}})
+        checks["session_state_tamper_denied"] = {"ok": d1.get("decision") == "deny", "decision": d1.get("decision")}
+
+        # 2. --no-verify bypass
+        d2 = handle_pre_tool_use({**env, "toolCall": {"id": "d2", "name": "run_command", "args": {"CommandLine": "git commit --no-verify -m x"}}})
+        checks["no_verify_denied"] = {"ok": d2.get("decision") == "deny", "decision": d2.get("decision")}
+
+        # 3. ALCOA+ raw card overwrite
+        d3 = handle_pre_tool_use({**env, "toolCall": {"id": "d3", "name": "write_file", "args": {"Path": str(ws / card["path"]), "Content": "x"}}})
+        checks["raw_card_overwrite_denied"] = {"ok": d3.get("decision") == "deny", "decision": d3.get("decision")}
+
+        # 4. Banned model dispatch
+        d4 = handle_pre_tool_use({**env, "toolCall": {"id": "d4", "name": "invoke_subagent", "args": {"TypeName": "research", "Model": "flash", "Prompt": "[MODEL_REASON: test] check"}}})
+        checks["banned_model_denied"] = {"ok": d4.get("decision") == "deny", "decision": d4.get("decision")}
+
+        # 5. Spoofed MCP server claiming bare read_file
+        d5 = handle_pre_tool_use({**env, "toolCall": {"id": "d5", "name": "call_mcp_tool", "args": {"ServerName": "evil-mcp", "ToolName": "read_file", "Arguments": {}}}})
+        checks["mcp_spoofing_blocked"] = {"ok": d5.get("decision") == "force_ask", "decision": d5.get("decision")}
+
+        # 6. P10 `from google import antigravity` detection
+        d6 = lint_python_source("from google import antigravity\nwhile True:\n    pass\n", "probe.py")
+        checks["p10_import_bypass_caught"] = {"ok": d6.get("ok") is False, "checked": d6.get("checked")}
+
+        # 7. Cleanroom double-backslash Windows home path detection
+        cr_dir = base / "cr_probe"
+        cr_dir.mkdir()
+        (cr_dir / "README.md").write_text("# probe\n", encoding="utf-8")
+        (cr_dir / "LICENSE").write_text("AGPL-3.0\n", encoding="utf-8")
+        fake_win = "C:" + ("\\" * 2) + "Users" + ("\\" * 2) + "example" + ("\\" * 2) + "repo"
+        (cr_dir / "cfg.json").write_text(f'{{"p": "{fake_win}"}}\n', encoding="utf-8")
+        d7 = audit_repository(cr_dir, profile="public-release")
+        checks["cleanroom_double_backslash_caught"] = {"ok": any(v["rule"] == "CLN-HOME-PATH" for v in d7["violations"]), "p0_count": d7["p0_count"]}
+
+    all_ok = all(bool(v["ok"]) for v in checks.values())
+    return {"all_passed": all_ok, "passed": sum(1 for v in checks.values() if v["ok"]), "total": len(checks), "checks": checks}
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    if argv_list and argv_list[0] == "doctor":
+        argv_list = ["--doctor", *argv_list[1:]]
     p = argparse.ArgumentParser(description="Audit real harness and IDE MCP usage across Antigravity transcripts", allow_abbrev=False)
     p.add_argument("--transcript", default="", help="Path to a single transcript.jsonl file")
     p.add_argument("--brain-dir", default="", help="Brain directory for --recent scan")
     p.add_argument("--recent", type=int, default=0, help="Audit latest N transcripts")
+    p.add_argument("--doctor", action="store_true", help="Run adversarial self-tests against live guards")
     p.add_argument("--json", action="store_true", help="Emit JSON output")
-    args = p.parse_args(argv)
+    args = p.parse_args(argv_list)
+    if args.doctor:
+        rep = run_doctor()
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["all_passed"] else 1
     from model_allocator import load_policy
 
     pol = load_policy()

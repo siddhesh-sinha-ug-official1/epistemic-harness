@@ -11,6 +11,8 @@ description: >-
 
 # Cleanroom Public Ship Mode (Mode 2 — Separate Release Chat)
 
+> **Complexity Contract** — *When to skip:* internal/local-only commits not pushed publicly. *Expected overhead:* medium (0-token audit + cold-stage tests + 1 bounded red-team). *Lightweight fallback:* run `cleanroom_audit.py audit --profile public-release --run-ruff` standalone for quick hygiene checks.
+
 Run this workflow in a **fresh, isolated release chat** whenever publishing an in-house project to GitHub, a package registry, or external users. Treat the in-house workspace as **dirty untrusted input** until every zero-token and cold-audit gate passes.
 
 ## 1. Cleanroom Export Boundary & Zero-Token Gatekeeper (Mandatory First Step)
@@ -32,7 +34,7 @@ Resolve **100% of `P0` and `P1` findings** before spending LLM tokens on prose o
 
 ## 3. Product Craft, Soul & End-User Distribution Audit
 1. **De-Slop Without Flattening Product Soul**:
-   - Strip AI clichés (generic `ColorScheme.fromSeed` defaults, boastful engineering badges, hype/fluff, leaked planning notes, internal developer jargon or project codenames in end-user UI).
+   - Strip AI clichés (generic `ColorScheme.fromSeed` defaults, boastful engineering badges, hype/fluff, leaked planning notes, internal developer jargon like `"V calendar"` in end-user UI).
    - **Preserve Intentional Product Soul** recorded in the handoff manifest — never overwrite deliberate brand/visual identity with generic minimalism.
 2. **Primary-Source Domain Data Audit**:
    - Verify every shipped constant, institutional preset, threshold, or external claim against a cited primary source (using a low-cost policy-eligible extraction model — never `inherit` or denied legacy/Flash models).

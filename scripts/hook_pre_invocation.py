@@ -337,7 +337,8 @@ def main() -> int:
         norm, dialect = normalize_hook_payload(payload if isinstance(payload, dict) else {})
         out = handle_pre_invocation(norm)
         print(json.dumps(format_pre_invocation_response(dialect, out)))
-    except Exception:
+    except Exception as exc:
+        print(f"[epistemic-harness PreInvocation error] {exc}", file=sys.stderr)
         print("{}")
     return 0
 

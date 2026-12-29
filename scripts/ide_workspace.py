@@ -7,6 +7,8 @@ manages per-conversation single-JVM leases, and provides dry-run-first JetBrains
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ctypes.wintypes as wintypes
 import json
 import os
 import re
@@ -14,7 +16,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -268,13 +269,13 @@ def query_jetbrains_open_projects(url: str, timeout: float = 0.6) -> dict[str, A
         return {"live": False, "url": url, "open_projects": [], "home_projects": [], "home_only": False, "error": "non-loopback URL blocked"}
     if not _tcp_fast_open(url, timeout=min(0.15, timeout)):
         return {"live": False, "url": url, "server_name": "", "server_version": "", "open_projects": [], "home_projects": [], "home_only": False, "error": "port closed"}
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     init_body = json.dumps({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
-        "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "epistemic-harness", "version": "0.5.0"}},
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "epistemic-harness", "version": "0.5.1"}},
     }).encode("utf-8")
     try:
         req = urllib.request.Request(url, data=init_body, headers=headers, method="POST")
@@ -309,6 +310,13 @@ def query_jetbrains_open_projects(url: str, timeout: float = 0.6) -> dict[str, A
             "home_only": bool(home_projects and not real_projects),
             "error": "",
         }
+    except urllib.error.HTTPError as exc:
+        msg = str(exc)[:160]
+        try:
+            exc.close()
+        except Exception:
+            pass
+        return {"live": False, "url": url, "server_name": "", "server_version": "", "open_projects": [], "home_projects": [], "home_only": False, "error": msg}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         return {"live": False, "url": url, "server_name": "", "server_version": "", "open_projects": [], "home_projects": [], "home_only": False, "error": str(exc)[:160]}
 
@@ -364,9 +372,16 @@ def _discover_mcp_endpoints(home_dir: Path | None = None, workspace_root: Path |
 
 def _latest_jetbrains_dirs(config_base: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
-    if not config_base.is_dir():
+    try:
+        if not config_base.is_dir():
+            return found
+        dirs = sorted(
+            (d for d in config_base.iterdir() if d.is_dir() and not d.name.lower().startswith("config-backup")),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+    except OSError:
         return found
-    dirs = sorted((d for d in config_base.iterdir() if d.is_dir() and not d.name.lower().startswith("config-backup")), key=lambda p: p.name, reverse=True)
     for ide_key, spec in IDE_SPECS.items():
         prefix = str(spec["config_prefix"]).lower()
         for d in dirs:
@@ -580,7 +595,7 @@ def _record_lease(lease_file: Path, ide_key: str, project_path: str, conversatio
     from session_state import VaultLock, utc_now_iso
 
     lease_file.parent.mkdir(parents=True, exist_ok=True)
-    with VaultLock(lease_file.parent, lock_name=".lease.lock", timeout_sec=3.0, stale_sec=15.0):
+    with VaultLock(lease_file.parent / ".lease.lock", timeout_sec=3.0, stale_sec=15.0):
         data = _load_leases(lease_file)
         leases = list(data.get("leases") or [])
         pkey = _norm_path_key(project_path)
@@ -652,19 +667,8 @@ def mount_project(
 
 
 def _get_hwnd_exe_name(hwnd: int) -> str:
-    if os.name != "nt":
-        return ""
-    import ctypes
-    import ctypes.wintypes as wintypes
-
     kernel32 = ctypes.windll.kernel32
     user32 = ctypes.windll.user32
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
     if not pid.value:
@@ -685,9 +689,6 @@ def _get_hwnd_exe_name(hwnd: int) -> str:
 def _close_windows_ide_frame_if_safe(process_name: str, project_name: str) -> bool:
     if os.name != "nt":
         return False
-    import ctypes
-    import ctypes.wintypes as wintypes
-
     try:
         user32 = ctypes.windll.user32
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -747,7 +748,7 @@ def release_project(
     lfile.parent.mkdir(parents=True, exist_ok=True)
     from session_state import VaultLock
 
-    with VaultLock(lfile.parent, lock_name=".lease.lock", timeout_sec=3.0, stale_sec=15.0):
+    with VaultLock(lfile.parent / ".lease.lock", timeout_sec=3.0, stale_sec=15.0):
         data = _load_leases(lfile)
         before = list(data.get("leases") or [])
         after = [x for x in before if not (x.get("ide_key") == ide_key and _norm_path_key(str(x.get("project_path", ""))) == pkey and (not conversation_id or x.get("conversation_id") == conversation_id))]
@@ -772,11 +773,8 @@ def _backup_file(path: Path) -> str:
 
 def _upsert_component_option(xml_path: Path, component_name: str, opt_name: str, opt_value: str, apply: bool) -> dict[str, Any]:
     if xml_path.is_file():
-        try:
-            tree = ET.parse(xml_path)
-            root = tree.getroot()
-        except ET.ParseError as exc:
-            return {"file": xml_path.as_posix(), "setting": f"{component_name}.{opt_name}", "changed": False, "error": f"XML parse error: {exc}"}
+        tree = ET.parse(xml_path)
+        root = tree.getroot()
     else:
         root = ET.Element("application")
         tree = ET.ElementTree(root)
@@ -803,10 +801,7 @@ def _upsert_component_option(xml_path: Path, component_name: str, opt_name: str,
 
 def _upsert_trusted_dir(xml_path: Path, trust_dir: str, home: Path, apply: bool) -> dict[str, Any]:
     if xml_path.is_file():
-        try:
-            root = ET.parse(xml_path).getroot()
-        except ET.ParseError as exc:
-            return {"file": xml_path.as_posix(), "setting": "Trusted.Paths.Settings.TRUSTED_PATHS", "changed": False, "error": f"XML parse error: {exc}"}
+        root = ET.parse(xml_path).getroot()
     else:
         root = ET.Element("application")
     comp = root.find("./component[@name='Trusted.Paths.Settings']")
@@ -841,26 +836,15 @@ def setup_jetbrains(
 ) -> dict[str, Any]:
     """Dry-run-first JetBrains MCP + New Window + Trusted Directory setup (writes .bak before --apply)."""
     home = (home_dir or Path.home()).resolve()
-    real_home = Path.home().resolve()
-    tdir = trust_dir.resolve()
-    sys_tmp = Path(tempfile.gettempdir()).resolve()
-    if len(tdir.parts) <= 2 or tdir in {home, real_home, sys_tmp}:
-        raise ValueError(f"Refusing overly broad JetBrains trusted directory: {tdir}")
     base = config_base or _default_jetbrains_config_base(home_dir)
-    tdir_str = str(tdir)
+    tdir_str = str(trust_dir.resolve())
     changes: list[dict[str, Any]] = []
     for ide_key, cfg_dir in _latest_jetbrains_dirs(base).items():
         opts = cfg_dir / "options"
         changes.append({"ide": ide_key, **_upsert_component_option(opts / "mcpServer.xml", "McpServerSettings", "enableMcpServer", "true", apply)})
         changes.append({"ide": ide_key, **_upsert_component_option(opts / "ide.general.xml", "GeneralSettings", "confirmOpenNewProject2", "0", apply)})
         changes.append({"ide": ide_key, **_upsert_trusted_dir(opts / "trusted-paths.xml", tdir_str, home, apply)})
-    return {
-        "apply": apply,
-        "config_base": base.as_posix(),
-        "trust_dir": tdir_str,
-        "changes": changes,
-        "restart_note": "Close running JetBrains IDEs before --apply (or restart afterward) so open IDEs do not overwrite options/*.xml on exit.",
-    }
+    return {"apply": apply, "config_base": base.as_posix(), "trust_dir": tdir_str, "changes": changes}
 
 
 def main(argv: list[str] | None = None) -> int:

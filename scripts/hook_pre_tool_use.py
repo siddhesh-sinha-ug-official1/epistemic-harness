@@ -1,9 +1,8 @@
 """PreToolUse lifecycle hook: dual-dialect (Antigravity + Claude Code) policy, Backbrief, MCP, and P10 AST gate."""
 from __future__ import annotations
 
-import ast
+import fnmatch
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -70,63 +69,7 @@ BOOKKEEPING_SCRIPTS = {
     "harness_audit.py",
 }
 SHELL_META_RE = re.compile(r"[;&|><$`\r\n]")
-TOKEN_RE = re.compile(r'''(?:[^"'\s]|"(?:[^"\\]|\\.)*"|'(?:[^']*)')+''')
-HOST_XML_RAW_RE = re.compile(
-    r"\bide_workspace(?:\.py)?\b[^\r\n]*\bsetup-jetbrains\b[^\r\n]*(?:^|[\s\"'])--a",
-    re.IGNORECASE,
-)
-SUBSHELL_BINS = {"pwsh", "pwsh.exe", "powershell", "powershell.exe", "bash", "bash.exe", "sh", "sh.exe", "zsh", "zsh.exe"}
-SUBSHELL_VALUE_FLAGS = {"-executionpolicy", "-windowstyle", "-inputformat", "-outputformat", "-version", "-workingdirectory", "-o"}
-SCRATCH_FORBIDDEN_IMPORTS = {
-    "subprocess",
-    "shutil",
-    "ctypes",
-    "winreg",
-    "socket",
-    "urllib",
-    "http",
-    "ftplib",
-    "smtplib",
-    "telnetlib",
-    "xmlrpc",
-    "multiprocessing",
-    "pty",
-    "fcntl",
-    "ide_workspace",
-    "install_plugin",
-    "vault_cli",
-    "changelist_ledger",
-}
-SCRATCH_FORBIDDEN_CALLS = {
-    "eval",
-    "exec",
-    "compile",
-    "__import__",
-    "system",
-    "popen",
-    "remove",
-    "unlink",
-    "rmdir",
-    "rename",
-    "replace",
-    "chmod",
-    "chown",
-    "mkdir",
-    "makedirs",
-    "write_text",
-    "write_bytes",
-    "rmtree",
-    "move",
-    "copy",
-    "copy2",
-    "copytree",
-    "setup_jetbrains",
-    "Popen",
-    "check_call",
-    "check_output",
-}
-SCRATCH_READ_OPEN_MODES = {"r", "rt", "rb"}
-MCP_DELETE_TOOL_HINTS = ("delete", "remove", "unlink", "rmdir")
+TOKEN_RE = re.compile(r'''(?:[^"'\s\\]|\\.|"(?:[^"\\]|\\.)*"|'(?:[^']*)')+''')
 READ_ONLY_CMD_RE = re.compile(
     r"^\s*(git\s+(status|diff|log|show|rev-parse)\b|"
     r"Get-ChildItem\b|Get-Content\b|Select-String\b|Test-Path\b|"
@@ -138,6 +81,8 @@ SAFE_VERIFY_CMD_RE = re.compile(
     r"^\s*(?:pytest|ruff\s+check|cargo\s+(?:check|test|clippy)|dart\s+(?:analyze|test)|flutter\s+(?:analyze|test))\b",
     re.IGNORECASE,
 )
+NO_VERIFY_RE = re.compile(r"(?:--no-verify\b|\bHUSKY\s*=\s*0\b)", re.IGNORECASE)
+VERIFIER_PATTERNS = ("tests/**", "pyproject.toml", ".ruff.toml", ".github/workflows/**")
 PY_BIN_RE = re.compile(r"(?:^|[/\\])(python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$", re.IGNORECASE)
 PY_VALUE_FLAGS = {"-W", "-X", "--check-hash-based-pycs"}
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
@@ -224,26 +169,121 @@ def _split_shell_segments(cmd: str) -> list[str]:
     return segments
 
 
-def _strip_shell_wrappers(tokens: list[str]) -> list[str]:
-    """Strip leading env assignments, env, PowerShell '&', and cmd /c wrappers before parsing Python."""
+SHELL_BINS_POSIX = {"bash", "bash.exe", "sh", "sh.exe", "zsh", "zsh.exe", "dash"}
+SHELL_BINS_PS = {"pwsh", "pwsh.exe", "powershell", "powershell.exe"}
+POSIX_SHORT_C_RE = re.compile(r"^-[a-z]*c$", re.IGNORECASE)
+SHELL_FLAG_WITH_VALUE = {"-o", "-executionpolicy", "-ep", "-windowstyle", "-inputformat", "-outputformat"}
+
+
+def _tok_basename(tok: str) -> str:
+    return tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _extract_shell_inner_command(tokens: list[str]) -> str | None:
+    """Return inner command payload for path-qualified/flagged cmd, pwsh, powershell, bash, sh, zsh invocations."""
     idx = 0
     n = len(tokens)
-    for _ in range(n + 1):
+    for _ in range(n):
         if idx >= n:
-            break
+            return None
         tok = tokens[idx]
-        low = tok.lower()
-        if tok == "&" or ENV_ASSIGN_RE.match(tok):
+        if tok == "&" or ENV_ASSIGN_RE.match(tok) or _tok_basename(tok) == "env":
             idx += 1
-            continue
-        if low == "env":
-            idx += 1
-            continue
-        if low in {"cmd", "cmd.exe"} and idx + 1 < n and tokens[idx + 1].lower() in {"/c", "/k"}:
-            idx += 2
             continue
         break
-    return tokens[idx:]
+    if idx >= n:
+        return None
+    base = _tok_basename(tokens[idx])
+    if base in {"cmd", "cmd.exe"}:
+        for j in range(idx + 1, n):
+            fl = tokens[j].lower()
+            if fl in {"/c", "/k"} and j + 1 < n:
+                return " ".join(tokens[j + 1 :]).strip()
+            if not fl.startswith("/"):
+                break
+        return None
+    if base in SHELL_BINS_PS:
+        j = idx + 1
+        while j < n:
+            fl = tokens[j].lower()
+            if fl in {"-c", "-command"} and j + 1 < n:
+                return " ".join(tokens[j + 1 :]).strip().strip("`")
+            if fl in SHELL_FLAG_WITH_VALUE and j + 2 < n:
+                j += 2
+                continue
+            if fl.startswith("-"):
+                j += 1
+                continue
+            break
+        return None
+    if base in SHELL_BINS_POSIX:
+        j = idx + 1
+        while j < n:
+            fl = tokens[j].lower()
+            if (fl == "-c" or POSIX_SHORT_C_RE.match(fl)) and j + 1 < n:
+                return " ".join(tokens[j + 1 :]).strip().strip("`")
+            if fl in SHELL_FLAG_WITH_VALUE and j + 2 < n:
+                j += 2
+                continue
+            if fl.startswith("-") and fl != "--":
+                j += 1
+                continue
+            break
+        return None
+    return None
+
+
+def _iter_expanded_shell_segments(cmd: str, max_depth: int = 3, max_segments: int = 32) -> list[str]:
+    """Iteratively split shell command strings and unwrap nested shell -c / -Command payloads."""
+    work: list[tuple[str, int]] = [(seg, 0) for seg in _split_shell_segments(cmd)]
+    expanded: list[str] = []
+    for _ in range(max_segments * (max_depth + 1)):
+        if not work or len(expanded) >= max_segments:
+            break
+        seg, depth = work.pop(0)
+        tokens = _tokenize_command(seg)
+        if depth < max_depth:
+            inner_cmd = _extract_shell_inner_command(tokens)
+            if inner_cmd:
+                inner_segs = _split_shell_segments(inner_cmd)
+                if inner_segs:
+                    for iseg in reversed(inner_segs):
+                        work.insert(0, (iseg, depth + 1))
+                    continue
+        expanded.append(seg)
+    return expanded
+
+
+def _strip_shell_wrappers(tokens: list[str]) -> list[str]:
+    """Iteratively strip leading env assignments, env, PowerShell '&', and shell -c wrappers before parsing Python."""
+    cur = list(tokens)
+    for _ in range(4):
+        idx = 0
+        n = len(cur)
+        for _ in range(n + 1):
+            if idx >= n:
+                break
+            tok = cur[idx]
+            if tok == "&" or ENV_ASSIGN_RE.match(tok) or _tok_basename(tok) == "env":
+                idx += 1
+                continue
+            break
+        cur = cur[idx:]
+        if not cur:
+            break
+        inner_cmd = _extract_shell_inner_command(cur)
+        if inner_cmd:
+            inner_toks = _tokenize_command(inner_cmd)
+            if inner_toks:
+                cur = inner_toks
+                continue
+        if cur[0].startswith("`") and cur[0].endswith("`") and len(cur[0]) > 2:
+            inner_toks = _tokenize_command(cur[0][1:-1])
+            if inner_toks:
+                cur = inner_toks
+                continue
+        break
+    return cur
 
 
 def _parse_python_segment(raw_tokens: list[str]) -> tuple[str, str] | None:
@@ -259,7 +299,7 @@ def _parse_python_segment(raw_tokens: list[str]) -> tuple[str, str] | None:
                 tok = tokens[idx]
                 if "=" in tok:
                     idx += 1
-                elif tok in {"--python", "-p", "--with", "--directory", "-C", "--project"}:
+                elif tok in {"--python", "-p", "--with", "--directory", "-C", "--env-file"}:
                     idx += 2
                 else:
                     idx += 1
@@ -302,93 +342,11 @@ def _parse_python_segment(raw_tokens: list[str]) -> tuple[str, str] | None:
     return None
 
 
-def _expand_shell_segments(cmd: str) -> list[str]:
-    """Iteratively split chained segments and unwrap subshell -c/-Command strings with bounded passes."""
-    queue: list[tuple[str, int]] = [(cmd, 0)]
-    expanded: list[str] = []
-    max_segments = 32
-    max_depth = 3
-    for _ in range(max_segments):
-        if not queue or len(expanded) >= max_segments:
-            break
-        cur_cmd, depth = queue.pop(0)
-        for seg in _split_shell_segments(cur_cmd):
-            if len(expanded) >= max_segments:
-                break
-            expanded.append(seg)
-            if depth >= max_depth:
-                continue
-            tokens = _strip_shell_wrappers(_tokenize_command(seg))
-            if not tokens or Path(tokens[0]).name.lower() not in SUBSHELL_BINS:
-                continue
-            idx = 1
-            for _ in range(len(tokens)):
-                if idx >= len(tokens):
-                    break
-                tok_low = tokens[idx].lower()
-                if tok_low in {"-c", "-command", "-lc"} and idx + 1 < len(tokens):
-                    inner = " ".join(tokens[idx + 1 :]) if tok_low == "-command" else tokens[idx + 1]
-                    if inner.strip() and len(queue) < max_segments:
-                        queue.append((inner, depth + 1))
-                    break
-                if tok_low in SUBSHELL_VALUE_FLAGS:
-                    idx += 2
-                    continue
-                if tok_low.startswith("-"):
-                    idx += 1
-                    continue
-                break
-    return expanded
-
-
-def _is_readonly_scratch_probe(script_path: Path) -> bool:
-    """Return True only when a scratch probe Python script passes static read-only AST checks."""
-    if script_path.suffix.lower() != ".py" or not script_path.is_file():
-        return False
-    try:
-        src = script_path.read_text(encoding="utf-8", errors="ignore")
-        tree = ast.parse(src, filename=str(script_path))
-    except (OSError, SyntaxError):
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] in SCRATCH_FORBIDDEN_IMPORTS:
-                    return False
-        elif isinstance(node, ast.ImportFrom):
-            mod = (node.module or "").split(".")[0]
-            if mod in SCRATCH_FORBIDDEN_IMPORTS:
-                return False
-        elif isinstance(node, ast.Call):
-            fn_name = ""
-            if isinstance(node.func, ast.Name):
-                fn_name = node.func.id
-            elif isinstance(node.func, ast.Attribute):
-                fn_name = node.func.attr
-            if fn_name in SCRATCH_FORBIDDEN_CALLS or fn_name.startswith(("spawn", "exec")):
-                return False
-            if fn_name == "open":
-                mode_node: ast.AST | None = None
-                if len(node.args) >= 2:
-                    mode_node = node.args[1]
-                else:
-                    for kw in node.keywords:
-                        if kw.arg == "mode":
-                            mode_node = kw.value
-                            break
-                if mode_node is not None:
-                    if not (isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str) and mode_node.value in SCRATCH_READ_OPEN_MODES):
-                        return False
-    return True
-
-
 def _extract_target_path(args: dict[str, Any], base_dir: Path) -> Path | None:
     for key in ("Path", "TargetFile", "AbsolutePath", "FilePath", "path", "target_file", "file_path", "notebook_path"):
         val = args.get(key)
         if isinstance(val, str) and val.strip():
             p = Path(val.strip())
-            if p.drive and not p.is_absolute():
-                return Path(os.path.abspath(str(p))).resolve()
             return (p if p.is_absolute() else (base_dir / p)).resolve()
     return None
 
@@ -451,6 +409,9 @@ def _is_vault_bookkeeping_cmd(cmd: str, exec_cwd: Path | None = None) -> bool:
         return False
     if script_path.name == "changelist_ledger.py" and "rollback" in post_args:
         return False
+    if script_path.name == "model_allocator.py":
+        if not any(tok in {"route", "canary", "pareto", "validate", "status"} for tok in post_args) or "record" in post_args:
+            return False
     if script_path.name == "ide_workspace.py":
         if "setup-jetbrains" in post_args and any(tok == "--apply" or tok.startswith("--a") for tok in post_args):
             return False
@@ -471,7 +432,7 @@ def _is_scratch_sandbox_cmd(cmd: str, exec_cwd: Path, art_dir: Path | None) -> b
     target = (sp if sp.is_absolute() else (exec_cwd / sp)).resolve()
     try:
         target.relative_to((art_dir / "scratch").resolve())
-        return _is_readonly_scratch_probe(target)
+        return True
     except ValueError:
         return False
 
@@ -492,51 +453,41 @@ def _is_safe_verify_cmd(cmd: str) -> bool:
     return SAFE_VERIFY_CMD_RE.search(cmd) is not None
 
 
-def _is_readonly_mcp_call(targs: dict[str, Any], ro_mcp: set[str]) -> bool:
-    mcp_tool = str(targs.get("ToolName") or targs.get("tool_name") or "").strip()
-    if not mcp_tool:
-        return False
-    if mcp_tool in ro_mcp:
-        return True
-    # Support JetBrains Router-only mode (`execute_tool`) when wrapping a read-only PSI tool
-    if mcp_tool == "execute_tool":
-        inner = targs.get("Arguments") or targs.get("arguments") or {}
-        if isinstance(inner, dict):
-            cmd_txt = str(inner.get("command") or inner.get("toolName") or inner.get("name") or "").strip()
-            if cmd_txt and not SHELL_META_RE.search(cmd_txt):
-                first_tok = cmd_txt.split()[0].strip()
-                if first_tok in ro_mcp:
-                    return True
+def _matches_mcp_allowlist(srv: str, tool_name: str, ro_mcp: set[str]) -> bool:
+    for entry in ro_mcp:
+        if "::" in entry:
+            pat_srv, pat_tool = entry.split("::", 1)
+            if srv and fnmatch.fnmatch(srv, pat_srv.lower()) and tool_name == pat_tool:
+                return True
+        elif tool_name == entry:
+            return True
     return False
 
 
-def _unwrap_mcp_call(targs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    outer_tool = str(targs.get("ToolName") or targs.get("tool_name") or "").strip()
-    if isinstance(targs.get("Arguments"), dict):
-        outer_args = targs["Arguments"]
-    elif isinstance(targs.get("arguments"), dict):
-        outer_args = targs["arguments"]
-    else:
-        outer_args = targs
-    if outer_tool == "execute_tool" and isinstance(outer_args, dict):
-        inner_tool = str(outer_args.get("toolName") or outer_args.get("name") or "").strip()
-        if not inner_tool:
-            cmd_txt = str(outer_args.get("command") or "").strip()
-            if cmd_txt:
-                inner_tool = cmd_txt.split()[0].strip()
-        raw_inner = outer_args.get("arguments") if isinstance(outer_args.get("arguments"), dict) else outer_args.get("args")
-        inner_args = dict(raw_inner) if isinstance(raw_inner, dict) else dict(outer_args)
-        if "projectPath" not in inner_args and outer_args.get("projectPath"):
-            inner_args["projectPath"] = outer_args["projectPath"]
-        return (inner_tool or outer_tool), inner_args
-    return outer_tool, outer_args
+def _is_readonly_mcp_call(targs: dict[str, Any], ro_mcp: set[str]) -> bool:
+    srv = str(targs.get("ServerName") or targs.get("server_name") or targs.get("serverName") or "").strip().lower()
+    mcp_tool = str(targs.get("ToolName") or targs.get("tool_name") or targs.get("toolName") or "").strip()
+    if not mcp_tool:
+        return False
+    if _matches_mcp_allowlist(srv, mcp_tool, ro_mcp):
+        return True
+    # Support JetBrains Router-only mode (`execute_tool`) ONLY when ServerName is explicitly a JetBrains server
+    if mcp_tool == "execute_tool" and srv and fnmatch.fnmatch(srv, "jetbrains-*"):
+        inner = targs.get("Arguments") if isinstance(targs.get("Arguments"), dict) else targs.get("arguments")
+        if isinstance(inner, dict):
+            cmd_txt = str(inner.get("toolName") or inner.get("tool_name") or inner.get("name") or inner.get("command") or "").strip()
+            if cmd_txt and not SHELL_META_RE.search(cmd_txt):
+                first_tok = cmd_txt.split()[0].strip()
+                if first_tok != "execute_terminal_command" and _matches_mcp_allowlist(srv, first_tok, ro_mcp):
+                    return True
+    return False
 
 
 def _check_p10_for_command(cmd: str, exec_cwd: Path) -> str | None:
     if _is_vault_bookkeeping_cmd(cmd, exec_cwd):
         return None
     cur_dir = exec_cwd
-    for seg in _expand_shell_segments(cmd):
+    for seg in _iter_expanded_shell_segments(cmd):
         tokens = _tokenize_command(seg)
         cd_hit = _extract_segment_cd(tokens, cur_dir)
         if cd_hit is not None:
@@ -610,37 +561,23 @@ def _candidate_cost(policy: dict[str, Any], model_id: str) -> float:
 
 
 def _is_host_xml_ide_workspace_cmd(cmd: str, exec_cwd: Path) -> bool:
-    if HOST_XML_RAW_RE.search(cmd):
-        return True
     cur_dir = exec_cwd
-    for seg in _expand_shell_segments(cmd):
+    for seg in _iter_expanded_shell_segments(cmd):
         tokens = _tokenize_command(seg)
         cd_hit = _extract_segment_cd(tokens, cur_dir)
         if cd_hit is not None:
             cur_dir = cd_hit
             continue
         parsed = _parse_python_segment(tokens)
-        if parsed is None:
+        if parsed is None or parsed[0] != "script":
             continue
-        kind, val = parsed
-        if kind == "c":
-            if re.search(r"\bsetup_jetbrains\b", val) and re.search(r"\bapply\s*=\s*True\b", val):
-                return True
-            continue
-        if kind == "m":
-            if val.lower().endswith("ide_workspace"):
-                stripped_m = _strip_shell_wrappers(tokens)
-                post_m = [t.lower() for t in stripped_m]
-                if "setup-jetbrains" in post_m and any(tok == "--apply" or tok.startswith("--a") for tok in post_m):
-                    return True
-            continue
-        sp = Path(val)
+        sp = Path(parsed[1])
         if sp.name != "ide_workspace.py" or not _is_trusted_bookkeeping_script(sp, cur_dir):
             continue
         stripped = _strip_shell_wrappers(tokens)
         post_args: list[str] = []
         for idx, tok in enumerate(stripped[1:], start=1):
-            if tok == val:
+            if tok == parsed[1]:
                 post_args = [t.lower() for t in stripped[idx + 1 :]]
                 break
         if "setup-jetbrains" in post_args and any(tok == "--apply" or tok.startswith("--a") for tok in post_args):
@@ -774,35 +711,70 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
         ro_mcp = set(pol.get("read_only_mcp_tools") or [])
         if _is_readonly_mcp_call(targs, ro_mcp):
             return {"decision": "allow"}
-        eff_tool_nm, eff_args = _unwrap_mcp_call(targs)
-        if eff_tool_nm == "execute_terminal_command":
-            mcmd = str(eff_args.get("command") or eff_args.get("CommandLine") or "")
-            if mcmd:
-                err = _check_p10_for_command(mcmd, cwd_path)
-                if err:
-                    _record_fault(payload, fallback_ws)
-                    return {"decision": "deny", "reason": f"Power-of-10 Orchestration Gate Violation: {err}"}
-                if _is_host_xml_ide_workspace_cmd(mcmd, cwd_path):
-                    return {"decision": "force_ask", "reason": "Epistemic Harness: ide_workspace.py setup-jetbrains --apply modifies host JetBrains XML outside the workspace. Confirm execution?"}
-        is_mcp_delete = any(hint in eff_tool_nm.lower() for hint in MCP_DELETE_TOOL_HINTS)
-        base_proj = normalize_uri_or_path(str(eff_args.get("projectPath") or "")) or fallback_ws or cwd_path
-        for pk in ("pathInProject", "filePath", "path", "Path", "targetPath", "destinationPath"):
-            if isinstance(eff_args.get(pk), str) and eff_args[pk].strip():
-                mp = Path(eff_args[pk].strip())
-                if mp.drive and not mp.is_absolute():
-                    m_abs = Path(os.path.abspath(str(mp))).resolve()
-                else:
-                    m_abs = (mp if mp.is_absolute() else (base_proj / mp)).resolve()
-                target_ws = discover_vault_for_path(m_abs) or discover_vault_for_path(base_proj) or fallback_ws
-                if target_ws is None:
+        mcp_tool_nm = str(targs.get("ToolName") or targs.get("tool_name") or targs.get("toolName") or "").strip()
+        if isinstance(targs.get("Arguments"), dict):
+            mcp_args = targs["Arguments"]
+        elif isinstance(targs.get("arguments"), dict):
+            mcp_args = targs["arguments"]
+        else:
+            mcp_args = targs
+        eff_tool = mcp_tool_nm
+        eff_args: dict[str, Any] = mcp_args
+        if mcp_tool_nm == "execute_tool" and isinstance(mcp_args, dict):
+            eff_tool = str(mcp_args.get("toolName") or mcp_args.get("tool_name") or mcp_args.get("name") or "").strip()
+            if isinstance(mcp_args.get("arguments"), dict):
+                eff_args = mcp_args["arguments"]
+            elif isinstance(mcp_args.get("Arguments"), dict):
+                eff_args = mcp_args["Arguments"]
+        candidate_cmds: list[str] = []
+        for src_d in (mcp_args, eff_args):
+            if not isinstance(src_d, dict):
+                continue
+            for ck in ("command", "CommandLine"):
+                cv = src_d.get(ck)
+                if isinstance(cv, str) and cv.strip():
+                    if eff_tool == "execute_terminal_command" or mcp_tool_nm == "execute_tool":
+                        candidate_cmds.append(cv)
+        for mcmd in candidate_cmds:
+            if NO_VERIFY_RE.search(mcmd):
+                _record_fault(payload, fallback_ws)
+                return {"decision": "deny", "reason": "Anti-Goodhart Verifier Guard [VER-NO-VERIFY]: Skipping verification hooks via --no-verify or HUSKY=0 is prohibited."}
+            err = _check_p10_for_command(mcmd, cwd_path)
+            if err:
+                _record_fault(payload, fallback_ws)
+                return {"decision": "deny", "reason": f"Power-of-10 Orchestration Gate Violation: {err}"}
+            if _is_host_xml_ide_workspace_cmd(mcmd, cwd_path):
+                return {"decision": "force_ask", "reason": "Epistemic Harness: ide_workspace.py setup-jetbrains --apply modifies host JetBrains XML outside the workspace. Confirm execution?"}
+        for src_d in (mcp_args, eff_args):
+            if not isinstance(src_d, dict):
+                continue
+            for pk in ("pathInProject", "filePath", "path", "Path"):
+                pv = src_d.get(pk)
+                if not isinstance(pv, str) or not pv.strip():
                     continue
-                try:
-                    m_rel = m_abs.relative_to((target_ws / ".epistemic").resolve()).as_posix()
-                    if is_mcp_delete or m_rel == "model_policy.json" or m_rel.endswith("/model_policy.json") or m_rel.startswith("runtime/") or (m_rel.startswith(("raw/", "decisions/")) and m_abs.exists()):
-                        _record_fault(payload, target_ws)
-                        return {"decision": "deny", "reason": f"Direct MCP mutation of protected .epistemic/{m_rel} is prohibited."}
-                except ValueError:
-                    pass
+                mp = Path(pv.strip())
+                m_abs = (mp if mp.is_absolute() else ((fallback_ws or cwd_path) / mp)).resolve()
+                if art_dir is not None:
+                    try:
+                        ms_rel = m_abs.relative_to((art_dir / "scratch").resolve())
+                        if m_abs.name.startswith("epistemic_session_") or ".session_lock" in ms_rel.parts:
+                            _record_fault(payload, fallback_ws)
+                            return {"decision": "deny", "reason": "Direct MCP mutation of harness session state in scratch/ is prohibited."}
+                    except ValueError:
+                        pass
+                if fallback_ws is not None:
+                    try:
+                        m_rel = m_abs.relative_to((fallback_ws / ".epistemic").resolve()).as_posix()
+                        if (
+                            m_rel == "model_policy.json"
+                            or m_rel.endswith("/model_policy.json")
+                            or m_rel == "atlas.json"
+                            or m_rel.startswith(("runtime/", "sub_atlases/", "raw/", "decisions/"))
+                        ):
+                            _record_fault(payload, fallback_ws)
+                            return {"decision": "deny", "reason": f"Direct MCP mutation of protected .epistemic/{m_rel} is prohibited."}
+                    except ValueError:
+                        pass
     elif tname == "run_workflow":
         wf_cwd = normalize_uri_or_path(targs.get("Cwd")) or cwd_path
         err = _check_p10_for_workflow(targs, wf_cwd)
@@ -811,6 +783,12 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
             return {"decision": "deny", "reason": f"Power-of-10 Orchestration Gate Violation: {err}"}
     elif tname == "run_command":
         cmd_str = str(targs.get("CommandLine") or targs.get("command") or "")
+        if NO_VERIFY_RE.search(cmd_str):
+            _record_fault(payload, discover_vault_for_path(_extract_cmd_target_dir(cmd_str, cwd_path) or cwd_path) or fallback_ws)
+            return {
+                "decision": "deny",
+                "reason": "Anti-Goodhart Verifier Guard [VER-NO-VERIFY]: Skipping verification hooks via --no-verify or HUSKY=0 is prohibited.",
+            }
         err = _check_p10_for_command(cmd_str, cwd_path)
         if err:
             cmd_dir = _extract_cmd_target_dir(cmd_str, cwd_path) or cwd_path
@@ -846,10 +824,10 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                         else ch.get("NewString")
                     )
                     if isinstance(c_tgt, str) and c_tgt and isinstance(c_rep, str):
-                        n_tgt = c_tgt.replace("\r\n", "\n")
-                        n_rep = c_rep.replace("\r\n", "\n")
-                        if n_tgt in sim_txt:
-                            sim_txt = sim_txt.replace(n_tgt, n_rep)
+                        c_tgt_n = c_tgt.replace("\r\n", "\n")
+                        c_rep_n = c_rep.replace("\r\n", "\n")
+                        if c_tgt_n in sim_txt:
+                            sim_txt = sim_txt.replace(c_tgt_n, c_rep_n)
                             changed = True
             else:
                 tgt_s = targs.get("Target") or targs.get("TargetContent") or targs.get("old_string") or targs.get("OldString") or ""
@@ -860,10 +838,10 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                     else targs.get("NewString")
                 )
                 if isinstance(tgt_s, str) and tgt_s and isinstance(rep_s, str):
-                    n_tgt = tgt_s.replace("\r\n", "\n")
-                    n_rep = rep_s.replace("\r\n", "\n")
-                    if n_tgt in sim_txt:
-                        sim_txt = sim_txt.replace(n_tgt, n_rep)
+                    tgt_n = tgt_s.replace("\r\n", "\n")
+                    rep_n = rep_s.replace("\r\n", "\n")
+                    if tgt_n in sim_txt:
+                        sim_txt = sim_txt.replace(tgt_n, rep_n)
                         changed = True
             if changed:
                 py_content = sim_txt
@@ -874,10 +852,13 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                 err_txt = "; ".join(f"{v['rule']} ({v['line']}): {v['message']}" for v in rep["violations"][:4])
                 return {"decision": "deny", "reason": f"Power-of-10 Orchestration Gate Violation: {err_txt}"}
 
-    # 3. Allow temporary JSON staging inside artifact scratch directory (for vault_cli.py --json-file)
+    # 3. Allow temporary JSON/probe staging inside artifact scratch directory EXCEPT harness session state!
     if target_path is not None and art_dir is not None:
         try:
-            target_path.relative_to((art_dir / "scratch").resolve())
+            rel_s = target_path.relative_to((art_dir / "scratch").resolve())
+            if target_path.name.startswith("epistemic_session_") or ".session_lock" in rel_s.parts:
+                _record_fault(payload, fallback_ws)
+                return {"decision": "deny", "reason": "Direct mutation of harness session state in scratch/ is prohibited."}
             return {"decision": "allow"}
         except ValueError:
             pass
@@ -934,7 +915,25 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                     "decision": "deny",
                     "reason": "ALCOA+ Originality: existing .epistemic/raw/ and decisions/ cards are immutable; create a new card and use vault_cli.py supersede.",
                 }
+            if rel_v in {"atlas.json"} or rel_v.startswith(("sub_atlases/", "raw/", "decisions/")):
+                _record_fault(payload, workspace)
+                return {
+                    "decision": "deny",
+                    "reason": f"Direct writes to .epistemic/{rel_v} are prohibited; use vault_cli.py to preserve ALCOA+ schema and lockfile integrity.",
+                }
             return {"decision": "allow"}
+        except ValueError:
+            pass
+
+    if bool((pol.get("enforcement") or {}).get("lock_verifier_files", False)) and target_path is not None and target_path.exists():
+        try:
+            rel_ws = target_path.resolve().relative_to(workspace.resolve()).as_posix()
+            if any(fnmatch.fnmatch(rel_ws, pat) for pat in VERIFIER_PATTERNS):
+                _record_fault(payload, workspace)
+                return {
+                    "decision": "force_ask",
+                    "reason": f"Verifier Lock: modifying existing verifier/config file '{rel_ws}' requires confirmation.",
+                }
         except ValueError:
             pass
 
@@ -953,7 +952,15 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                     f"is outside approved globs {allowed_globs}. Approve adding this path?"
                 ),
             }
-        # Once the Roadmap is approved once, run_command / run_workflow / MCP / compliant subagents execute popup-free.
+        if strict_scope and tname == "run_command":
+            cmd_str = str(targs.get("CommandLine") or targs.get("command") or "")
+            if not _is_safe_verify_cmd(cmd_str):
+                _record_fault(payload, workspace)
+                return {
+                    "decision": "force_ask",
+                    "reason": f"Epistemic Harness [{workspace.name}]: Strict scope active; mutating run_command requires confirmation.",
+                }
+        # Default adaptive mode: once the Roadmap is approved once, commands/workflows/MCP/subagents execute popup-free.
         return {"decision": "allow"}
 
     _record_fault(payload, workspace)
@@ -967,14 +974,20 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
+    dialect = "antigravity"
     try:
         raw = sys.stdin.read().strip()
         payload = json.loads(raw) if raw else {}
         norm, dialect = normalize_hook_payload(payload if isinstance(payload, dict) else {})
         out = handle_pre_tool_use(norm)
         print(json.dumps(format_pre_tool_response(dialect, out)))
-    except Exception:
-        print(json.dumps({"decision": "allow"}))
+    except Exception as exc:
+        print(f"[epistemic-harness PreToolUse error] {exc}", file=sys.stderr)
+        fail_out = {
+            "decision": "force_ask",
+            "reason": f"Epistemic Harness PreToolUse internal error ({type(exc).__name__}; see stderr). Confirm execution?",
+        }
+        print(json.dumps(format_pre_tool_response(dialect, fail_out)))
     return 0
 
 

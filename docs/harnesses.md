@@ -10,7 +10,7 @@
 | **Claude Code** (`v2.1.277+`) | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, root `AGENTS.md` | `skills/` (via manifest) | `.claude-plugin/hooks/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) + `.claude-plugin/agents/` | `claude_code` (`haiku` / `sonnet` / `opus` — edit `eval/model_policy.json`) |
 | **OpenAI Codex** | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, `AGENTS.md` | `skills/` (`.agents/skills/` compatible) | CLI scripts invoked directly (`vault_cli.py`, `model_allocator.py`, `cleanroom_audit.py`) | `codex_cli` |
 | **Cursor** | `.cursor/rules/epistemic-harness.mdc`, `AGENTS.md` | `skills/` (`.agents/skills/` compatible) | CLI scripts + Cursor rule contract | Customize in `eval/model_policy.json` |
-| **Web Chats (Gems / ChatGPT / Claude.ai)** | `portable_gem/` | `universal_production_prompt_v5.md` + `01_system_gem_instruction.md` | Prompt-level Runtime 3 User-Relay Loop | Manual model selection |
+| **Web Chats (Gems / ChatGPT / Claude.ai)** | `portable_gem/` | `universal_production_prompt_v5.md` + `01_system_gem_instruction.md` | Prompt-level Mode 3 User-Relay Loop | Manual model selection |
 
 ## Quick Activation by Harness
 

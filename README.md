@@ -1,4 +1,4 @@
-# Epistemic Harness (`v0.5.0`)
+# Epistemic Harness (`v0.5.1`)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
@@ -25,7 +25,7 @@ In short, Epistemic Harness stops long AI coding sessions from losing constraint
 ```text
 epistemic-harness/
 ├── .github/workflows/ci.yml            # SHA-pinned multi-OS verification workflow
-├── plugin.json                         # Antigravity plugin manifest (v0.5.0)
+├── plugin.json                         # Antigravity plugin manifest (v0.5.1)
 ├── hooks.json                          # Antigravity lifecycle hooks
 ├── LICENSE                             # GNU Affero General Public License v3.0
 ├── LICENSE-EXCEPTIONS.md               # User Workspace & Generated Output Exception + Commercial License
@@ -87,10 +87,11 @@ python scripts/vault_lint.py --root ./my-project --verify-local-quotes
 python eval/benchmark_allocator.py
 python scripts/ide_workspace.py inspect --root ./my-project
 python scripts/changelist_ledger.py detect
+python scripts/harness_audit.py doctor
 python scripts/harness_audit.py --recent 10
 
 # 4. Run 0-token cleanroom hygiene audit (public-release or plugin-dev)
-python scripts/cleanroom_audit.py --root . --profile public-release
+python scripts/cleanroom_audit.py audit --root . --profile public-release
 
 # 5. Install / update globally for Google Antigravity (use --help or --dry-run to preview)
 python scripts/install_plugin.py

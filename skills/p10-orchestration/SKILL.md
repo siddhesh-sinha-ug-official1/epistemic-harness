@@ -8,6 +8,8 @@ description: >-
 
 # Power-of-10 AI Orchestration & Model Policy Runbook
 
+> **Complexity Contract** — *When to skip:* plain non-orchestration scripts with no LLM SDK or `run_workflow` calls. *Expected overhead:* minimal (0-token AST check). *Lightweight fallback:* run `p10_orchestration_lint.py <file>` directly on orchestration entrypoints.
+
 Every `invoke_subagent` call, every `run_workflow` call, and every Python script importing `google.antigravity` is statically audited by `hook_pre_tool_use.py` (`p10_orchestration_lint.py` + `model_allocator.py`) before execution.
 
 ## Model Policy & Swarm Ceilings (Enforced in `PreToolUse`)

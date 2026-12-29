@@ -7,7 +7,7 @@
     {
       "name": "epistemic-harness",
       "source": ".",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "description": "Two-Mode In-House Build vs. Cleanroom Public Ship harness with grounded .epistemic/ memory, adaptive N-model Pareto allocation, IDE MCP changelists, and Power-of-10 safety gates."
     }
   ]

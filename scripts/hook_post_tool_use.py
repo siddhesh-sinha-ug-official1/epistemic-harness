@@ -18,7 +18,6 @@ from hook_pre_tool_use import (
     _is_strictly_readonly_cmd,
     _is_vault_bookkeeping_cmd,
 )
-from model_allocator import load_policy, record_outcome, resolve_store_path
 from p10_orchestration_lint import lint_file
 from session_state import (
     STATE_APPROVED,
@@ -53,6 +52,30 @@ SHELL_SEARCH_RE = re.compile(r"\b(?:rg|grep|select-string|findstr|cargo\s+(?:che
 ORCH_HINT_RE = re.compile(
     r"\b(google\.antigravity|with_budget|LocalAgentConfig|LiteRTAgentConfig|LocalOpenAIAgentConfig|BudgetConfig|invoke_subagent|start_subagent|run_workflow)\b"
 )
+SUPPRESSION_RE = re.compile(
+    r"(#\s*(?:noqa|nosec|type:\s*ignore)\b|@(?:pytest\.mark\.skip|unittest\.skip)\b|eslint-disable|@ts-ignore|cleanroom:allow-fixture)",
+    re.IGNORECASE,
+)
+VERIFIER_PREFIXES = ("tests/", ".github/workflows/")
+VERIFIER_FILES = {"pyproject.toml", ".ruff.toml"}
+
+
+def _extract_added_edit_text(targs: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for k in ("Content", "CodeContent", "content", "Replacement", "ReplacementContent", "new_string", "NewString"):
+        v = targs.get(k)
+        if isinstance(v, str) and v:
+            parts.append(v)
+    for lk in ("ReplacementChunks", "Edits", "edits"):
+        lst = targs.get(lk)
+        if isinstance(lst, list):
+            for ch in lst:
+                if isinstance(ch, dict):
+                    for k in ("Replacement", "ReplacementContent", "new_string", "NewString"):
+                        v = ch.get(k)
+                        if isinstance(v, str) and v:
+                            parts.append(v)
+    return "\n".join(parts)
 
 
 def _mark_vault_touched(state: dict[str, Any], workspace: Path) -> None:
@@ -112,37 +135,23 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     fallback_ws = discover_vault_workspace(payload, state=pre_state)
     cwd_path = normalize_uri_or_path(payload.get("cwd")) or fallback_ws or Path(".")
 
-    # 1. Subagent completion -> auto-record empirical calibration outcome
-    if tname in {"invoke_subagent", "start_subagent"}:
-        dispatched: dict[str, Any] = {}
+    # 1. Subagent / swarm completion telemetry (NO RPC-only calibration auto-pass; verifier-only outcomes only!)
+    if tname in {"invoke_subagent", "start_subagent", "swarm"}:
+        if tname == "swarm":
+            action = str(targs.get("action") or targs.get("Action") or "").strip().lower()
+            if action not in {"add", "create", "start", "spawn"}:
+                return {}
 
         def _mut_sub(st: dict[str, Any]) -> None:
-            nonlocal dispatched
             tel = _get_tel(st)
             tel["subagent_completed"] = int(tel.get("subagent_completed", 0)) + 1
             ds = dict(st.get("subagent_dispatches") or {})
             if tool_id and tool_id in ds:
-                dispatched = dict(ds.pop(tool_id))
+                ds.pop(tool_id, None)
             st["subagent_dispatches"] = ds
 
         sfile = pre_sfile or resolve_session_file(payload, fallback_ws, allow_temp_fallback=True)
         update_session_state(sfile, conv_id, _mut_sub)
-        if dispatched and dispatched.get("model"):
-            cal_path = resolve_store_path(fallback_ws) if fallback_ws else (sfile.parent / "calibration_store.json" if sfile else None)
-            if cal_path is not None:
-                try:
-                    pol = load_policy(root=fallback_ws)
-                    record_outcome(
-                        cal_path,
-                        str(dispatched.get("task_class") or "scoped_edit"),
-                        str(dispatched["model"]),
-                        passed=not has_err,
-                        score=0.0 if has_err else 1.0,
-                        tokens_used=0,
-                        policy=pol,
-                    )
-                except Exception:
-                    pass
         return {}
 
     # 2. MCP tool call telemetry & no-silent-fallback error capture
@@ -263,8 +272,32 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                     rel_path = target.resolve().relative_to(workspace.resolve()).as_posix()
                 except ValueError:
                     rel_path = ""
+            vkey = workspace.resolve().as_posix()
+            if rel_path and (rel_path.startswith(VERIFIER_PREFIXES) or rel_path in VERIFIER_FILES):
+                vmut_map = dict(st.get("verifier_mutations") or {})
+                cur_vm = list(vmut_map.get(vkey) or [])
+                if rel_path not in cur_vm and len(cur_vm) < 20:
+                    cur_vm.append(rel_path)
+                vmut_map[vkey] = cur_vm
+                st["verifier_mutations"] = vmut_map
+            added_txt = _extract_added_edit_text(targs)
+            if rel_path and added_txt:
+                hits = sorted({m.group(0).strip() for m in SUPPRESSION_RE.finditer(added_txt)})
+                if hits:
+                    sup_map = dict(st.get("suppression_markers") or {})
+                    cur_sup = list(sup_map.get(vkey) or [])
+                    for h in hits[:5]:
+                        entry = f"{rel_path}:{h}"
+                        if entry not in cur_sup and len(cur_sup) < 20:
+                            cur_sup.append(entry)
+                    sup_map[vkey] = cur_sup
+                    st["suppression_markers"] = sup_map
+                    queue_session_alert(
+                        st,
+                        f"VERIFIER_SUPPRESSION_DETECTED:{rel_path}",
+                        f"Added suppression/exemption marker(s) ({', '.join(hits[:3])}) in '{rel_path}'. Justify under Rule 5.",
+                    )
             if vscope.get("status") == STATE_APPROVED and rel_path and target is not None and not is_path_in_approved_scope(target, workspace, globs):
-                vkey = workspace.resolve().as_posix()
                 exp_map = dict(st.get("adaptive_expansions") or {})
                 cur_exp = list(exp_map.get(vkey) or [])
                 if rel_path not in cur_exp and len(cur_exp) < 30:
@@ -399,7 +432,8 @@ def main() -> int:
                         ctx = "\n".join(f"[{a.get('code')}] {a.get('message')}" for a in popped[:4])
                         out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": ctx[:1200]}}
         print(json.dumps(out))
-    except Exception:
+    except Exception as exc:
+        print(f"[epistemic-harness PostToolUse error] {exc}", file=sys.stderr)
         print("{}")
     return 0
 

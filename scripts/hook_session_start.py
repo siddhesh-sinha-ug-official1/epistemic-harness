@@ -121,17 +121,16 @@ def build_single_vault_boot_summary(
         lines = state_md.read_text(encoding="utf-8", errors="ignore").splitlines()[:20]
         handoff = "\n".join(lines).strip()
 
-    msg_lines = [
-        f"[EPISTEMIC_HARNESS_BOOT app={workspace.name} tier={tier} active_l1_entries={len(entries)}/{atlas.get('max_l1_entries', 64)}]",
-        f"Vault root: {vault.as_posix()} | CLI: python \"{cli_path}\" --root \"{workspace.as_posix()}\"",
-    ]
+    msg_lines: list[str] = []
     if include_contract:
         msg_lines.append(READ_DO_CONTRACT)
+    msg_lines.append(f"Vault root: {vault.as_posix()} | CLI: python \"{cli_path}\" <cmd> --root \"{workspace.as_posix()}\"")
+    msg_lines.append(f"[EPISTEMIC_HARNESS_BOOT app={workspace.name} tier={tier} active_l1_entries={len(entries)}/{atlas.get('max_l1_entries', 64)}]")
     msg_lines.append(_build_l1_directory_block(entries, negs))
-    if ide_summary:
-        msg_lines.append(ide_summary)
     if handoff:
         msg_lines.append(f"<shift_handoff_state>\n{handoff}\n</shift_handoff_state>")
+    if ide_summary:
+        msg_lines.append(ide_summary)
     return "\n".join(msg_lines), None
 
 
@@ -246,7 +245,8 @@ def main() -> int:
         norm, dialect = normalize_hook_payload(payload if isinstance(payload, dict) else {})
         out = handle_session_start(norm)
         print(json.dumps(format_session_start_response(dialect, out)))
-    except Exception:
+    except Exception as exc:
+        print(f"[epistemic-harness SessionStart error] {exc}", file=sys.stderr)
         print("{}")
     return 0
 

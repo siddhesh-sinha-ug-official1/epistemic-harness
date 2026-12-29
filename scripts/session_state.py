@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -160,12 +161,15 @@ def atomic_write_text(path: Path, content: str, retries: int = 6) -> None:
 
 
 class VaultLock:
-    """Cross-platform atomic directory lock with stale-lock recovery."""
+    """Cross-platform atomic directory lock with owner-token/inode release and serialized stale recovery."""
 
-    def __init__(self, vault_dir: Path, timeout_sec: float = 3.0, stale_sec: float = 30.0, lock_name: str = ".vault.lock") -> None:
-        self.lock_dir = vault_dir / lock_name
+    def __init__(self, vault_dir: Path, timeout_sec: float = 3.0, stale_sec: float = 30.0) -> None:
+        self.lock_dir = vault_dir / ".vault.lock"
         self.timeout_sec = timeout_sec
         self.stale_sec = stale_sec
+        self._token = f"{os.getpid()}-{time.monotonic_ns()}"
+        self._ino: int | None = None
+        self._acquired = False
 
     def __enter__(self) -> VaultLock:
         self.lock_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -173,31 +177,93 @@ class VaultLock:
         for _ in range(steps):
             try:
                 os.mkdir(self.lock_dir)
-                meta = self.lock_dir / "owner.json"
-                meta.write_text(json.dumps({"pid": os.getpid(), "ts": time.time()}), encoding="utf-8")
-                return self
             except FileExistsError:
                 self._clear_if_stale()
                 time.sleep(0.02)
+                continue
+            try:
+                self._ino = self.lock_dir.stat().st_ino
+                tmp = self.lock_dir / f".owner.{self._token}.tmp"
+                meta = self.lock_dir / "owner.json"
+                tmp.write_text(
+                    json.dumps({"pid": os.getpid(), "token": self._token, "ts": time.time()}),
+                    encoding="utf-8",
+                )
+                os.replace(tmp, meta)
+                self._acquired = True
+                return self
+            except OSError:
+                try:
+                    if self._ino is not None and self.lock_dir.stat().st_ino == self._ino:
+                        for child in self.lock_dir.iterdir():
+                            child.unlink(missing_ok=True)
+                        os.rmdir(self.lock_dir)
+                except OSError:
+                    pass
+                self._ino = None
+                raise
         raise TimeoutError(f"Timed out acquiring vault lock at {self.lock_dir}")
 
     def _clear_if_stale(self) -> None:
+        gc_dir = self.lock_dir.parent / ".vault.lock.gc"
         try:
-            mtime = self.lock_dir.stat().st_mtime
-            if time.time() - mtime > self.stale_sec:
-                for child in self.lock_dir.iterdir():
-                    child.unlink(missing_ok=True)
-                os.rmdir(self.lock_dir)
+            os.mkdir(gc_dir)
+        except FileExistsError:
+            try:
+                if time.time() - gc_dir.stat().st_mtime > max(5.0, self.stale_sec):
+                    os.rmdir(gc_dir)
+            except OSError:
+                pass
+            return
+        except OSError:
+            return
+        try:
+            st = self.lock_dir.stat()
+            now = time.time()
+            if now - st.st_mtime <= self.stale_sec:
+                return
+            meta = self.lock_dir / "owner.json"
+            if meta.is_file():
+                try:
+                    owner = json.loads(meta.read_text(encoding="utf-8"))
+                    if isinstance(owner, dict) and isinstance(owner.get("ts"), (int, float)) and now - float(owner["ts"]) <= self.stale_sec:
+                        return
+                except (OSError, ValueError):
+                    pass
+            stale_dir = self.lock_dir.parent / f".vault.lock.stale.{os.getpid()}.{time.monotonic_ns()}"
+            os.rename(self.lock_dir, stale_dir)
+            for child in stale_dir.iterdir():
+                child.unlink(missing_ok=True)
+            os.rmdir(stale_dir)
         except OSError:
             pass
+        finally:
+            try:
+                os.rmdir(gc_dir)
+            except OSError:
+                pass
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if not self._acquired:
+            return
+        self._acquired = False
         try:
+            st = self.lock_dir.stat()
+            if self._ino is not None and st.st_ino != self._ino:
+                return
+            meta = self.lock_dir / "owner.json"
+            if not meta.is_file():
+                return
+            owner = json.loads(meta.read_text(encoding="utf-8"))
+            if not isinstance(owner, dict) or owner.get("token") != self._token:
+                return
             for child in self.lock_dir.iterdir():
                 child.unlink(missing_ok=True)
             os.rmdir(self.lock_dir)
-        except OSError:
+        except (OSError, ValueError):
             pass
+        finally:
+            self._ino = None
 
 
 def normalize_uri_or_path(raw: str | None) -> Path | None:
@@ -550,6 +616,8 @@ def default_session_state(conversation_id: str = "") -> dict[str, Any]:
         "ephemeral_fast": False,
         "presence_mode": PRESENCE_INTERACTIVE,
         "adaptive_expansions": {},
+        "verifier_mutations": {},
+        "suppression_markers": {},
         "vault_roots": [],
         "non_vault_project_roots": [],
         "booted_vaults": [],
@@ -586,7 +654,7 @@ def update_session_state(
         mutator(state)
         return state
     session_file.parent.mkdir(parents=True, exist_ok=True)
-    with VaultLock(session_file.parent, timeout_sec=1.5, stale_sec=10.0, lock_name=".session.lock"):
+    with VaultLock(session_file.parent / ".session_lock", timeout_sec=1.5, stale_sec=10.0):
         state = load_session_state(session_file, conversation_id)
         mutator(state)
         save_session_state(session_file, state)
@@ -727,7 +795,9 @@ def redact_secrets(text: str) -> str:
 
 
 def sanitize_untrusted_summary(text: str, max_len: int = 240) -> str:
-    flat = re.sub(r"[\r\n\t]+", " ", text or "").strip()
+    norm = unicodedata.normalize("NFKC", text or "")
+    norm = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", "", norm)
+    flat = re.sub(r"[\r\n\t]+", " ", norm).strip()
     flat = flat.replace("<", "&lt;").replace(">", "&gt;")
     flat = re.sub(r"(?i)(system\s*:|ignore\s+previous\s+instructions)", "[filtered]", flat)
     return flat[:max_len]
@@ -778,7 +848,7 @@ def _transition_single_scope(
             "strict_scope": bool(strict_scope),
             "ephemeral_fast": False,
         }
-    if status == STATE_APPROVED and not ephemeral_fast and not is_negated:
+    if status == STATE_APPROVED and not ephemeral_fast:
         return {
             "status": STATE_APPROVED,
             "allowed_globs": globs,
@@ -814,6 +884,8 @@ def evaluate_user_turn_transition(
     state["last_initial_num_steps"] = initial_num_steps
     state["mutated_files"] = []
     state["adaptive_expansions"] = {}
+    state["verifier_mutations"] = {}
+    state["suppression_markers"] = {}
     state["touched_vaults"] = []
     state["epistemic_touched_in_turn"] = False
     state["turn_subagent_spawns"] = 0

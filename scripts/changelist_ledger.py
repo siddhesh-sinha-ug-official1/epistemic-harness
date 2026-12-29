@@ -48,6 +48,7 @@ def _scan_mcp_config_file(
     cfg_path: Path,
     mcp_cache_dir: Path,
     servers: dict[str, dict[str, Any]],
+    allowed_ports: set[int] | None = None,
 ) -> None:
     if not cfg_path.is_file():
         return
@@ -64,11 +65,19 @@ def _scan_mcp_config_file(
         url = str(entry.get("url") or entry.get("serverUrl") or "").strip()
         cmd = str(entry.get("command") or "").strip()
         schema_dir = mcp_cache_dir / name
-        tools = sorted(p.stem for p in schema_dir.glob("*.json")) if schema_dir.is_dir() else []
+        try:
+            tools = sorted(p.stem for p in schema_dir.glob("*.json")) if schema_dir.is_dir() else []
+        except OSError:
+            tools = []
         if url:
             parsed = urllib.parse.urlparse(url)
             host = (parsed.hostname or "").lower()
             is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+            if allowed_ports is not None and (not is_loopback or parsed.port not in allowed_ports):
+                continue
+            if allowed_ports is None and is_loopback and parsed.port:
+                # Trusted user config; caller collects allowed ports before scanning workspace .mcp.json
+                pass
             live = bool(is_loopback and parsed.port and _tcp_listening(host, parsed.port))
             transport = "http"
         else:
@@ -100,29 +109,44 @@ def detect_ide_capabilities(home_dir: Path | None = None, workspace_root: Path |
         home / ".claude.json",
         home / ".cursor" / "mcp.json",
     ]
-    if workspace_root is not None:
-        cfg_candidates.insert(0, workspace_root.resolve() / ".mcp.json")
     for cfg_path in cfg_candidates:
         _scan_mcp_config_file(cfg_path, mcp_cache_dir, servers)
 
+    allowed_ports: set[int] = set()
+    for sinfo in servers.values():
+        surl = str(sinfo.get("url") or "")
+        if surl:
+            p = urllib.parse.urlparse(surl).port
+            if p:
+                allowed_ports.add(p)
+    # Repo-local .mcp.json cannot shadow user servers or probe arbitrary loopback ports
+    if workspace_root is not None and allowed_ports:
+        _scan_mcp_config_file(workspace_root.resolve() / ".mcp.json", mcp_cache_dir, servers, allowed_ports=allowed_ports)
+
     # Also detect built-in/plugin-mounted stdio MCP schemas cached locally (e.g., flutter_dart-mcp-server)
-    if mcp_cache_dir.is_dir():
-        for sdir in sorted(p for p in mcp_cache_dir.iterdir() if p.is_dir() and p.name not in servers):
+    try:
+        cache_dirs = sorted(p for p in mcp_cache_dir.iterdir() if p.is_dir() and p.name not in servers) if mcp_cache_dir.is_dir() else []
+    except OSError:
+        cache_dirs = []
+    for sdir in cache_dirs:
+        try:
             tools = sorted(p.stem for p in sdir.glob("*.json"))
-            if any(t in tools for t in ("analyze_files", "lsp", "search_symbol", "get_file_problems")):
-                is_dart = "dart" in sdir.name.lower() or "flutter" in sdir.name.lower()
-                if is_dart and shutil.which("dart"):
-                    servers[sdir.name] = {
-                        "source_config": "plugin_mcp_cache",
-                        "transport": "stdio",
-                        "url": "",
-                        "command": "dart",
-                        "live": True,
-                        "has_native_changelist": "create_changelist" in tools,
-                        "has_psi_tools": True,
-                        "has_router_only": "execute_tool" in tools,
-                        "tool_count": len(tools),
-                    }
+        except OSError:
+            tools = []
+        if any(t in tools for t in ("analyze_files", "lsp", "search_symbol", "get_file_problems")):
+            is_dart = "dart" in sdir.name.lower() or "flutter" in sdir.name.lower()
+            if is_dart and shutil.which("dart"):
+                servers[sdir.name] = {
+                    "source_config": "plugin_mcp_cache",
+                    "transport": "stdio",
+                    "url": "",
+                    "command": "dart",
+                    "live": True,
+                    "has_native_changelist": "create_changelist" in tools,
+                    "has_psi_tools": True,
+                    "has_router_only": "execute_tool" in tools,
+                    "tool_count": len(tools),
+                }
 
     clis = {
         name: shutil.which(name)
