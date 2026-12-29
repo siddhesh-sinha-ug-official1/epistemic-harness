@@ -1,6 +1,10 @@
 # Epistemic Harness (`v0.5.1`)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![CI (Ubuntu 3.10)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-ubuntu-310.yml/badge.svg)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-ubuntu-310.yml)
+[![CI (Ubuntu 3.12)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-ubuntu-312.yml/badge.svg)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-ubuntu-312.yml)
+[![CI (Windows 3.12)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-windows-312.yml/badge.svg)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-windows-312.yml)
+[![CI (macOS 3.12 Gate)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-macos-312.yml/badge.svg)](https://github.com/siddhesh-sinha-ug-official1/epistemic-harness/actions/workflows/ci-macos-312.yml)
 
 An open-source, zero-fork multi-harness plugin and zero-dependency Python 3.10+ safety toolkit for **Google Antigravity**, **Claude Code**, **OpenAI Codex**, **Cursor**, and web chats. Composes cleanly with the official **Elephant-Goldfish Model (`egm`)** without duplicating its reviewer personas.
 
@@ -24,7 +28,13 @@ In short, Epistemic Harness stops long AI coding sessions from losing constraint
 
 ```text
 epistemic-harness/
-├── .github/workflows/ci.yml            # SHA-pinned multi-OS verification workflow
+├── .github/
+│   ├── ci-channels.json                # Independent per-platform verified channel manifest
+│   └── workflows/
+│       ├── ci-ubuntu-310.yml           # SHA-pinned Ubuntu Python 3.10 CI
+│       ├── ci-ubuntu-312.yml           # SHA-pinned Ubuntu Python 3.12 CI
+│       ├── ci-windows-312.yml          # SHA-pinned Windows Python 3.12 CI
+│       └── ci-macos-312.yml            # Gated macOS Python 3.12 promotion workflow (`macos-verified`)
 ├── plugin.json                         # Antigravity plugin manifest (v0.5.1)
 ├── hooks.json                          # Antigravity lifecycle hooks
 ├── LICENSE                             # GNU Affero General Public License v3.0
@@ -70,6 +80,25 @@ epistemic-harness/
 ```
 
 ---
+
+## Platform Verified Channels
+
+Each platform target has its own independent CI workflow so hosted macOS runner capacity queues never block Linux/Windows checks or promote an unverified macOS release:
+
+| Platform Target | Workflow | Verified Channel / Tag | Notes |
+| :--- | :--- | :--- | :--- |
+| **Ubuntu (Python 3.10)** | `ci-ubuntu-310.yml` | `v0.5.1` (`main`) | Runs on every push & PR |
+| **Ubuntu (Python 3.12)** | `ci-ubuntu-312.yml` | `v0.5.1` (`main`) | Runs on every push & PR |
+| **Windows (Python 3.12)** | `ci-windows-312.yml` | `v0.5.1` (`main`) | Runs on every push & PR |
+| **macOS (Python 3.12)** | `ci-macos-312.yml` | `macos-verified` (`v0.5.0`) | Advances to `v0.5.1` automatically only after `ci-macos-312.yml` passes (`schedule` / `workflow_dispatch` / release tag) |
+
+To pull the latest **macOS-CI-verified** release instead of `main`:
+
+```bash
+git clone --branch macos-verified https://github.com/siddhesh-sinha-ug-official1/epistemic-harness.git
+```
+
+Machine-readable channel metadata lives in [`.github/ci-channels.json`](.github/ci-channels.json).
 
 ## Quickstart & Verification
 

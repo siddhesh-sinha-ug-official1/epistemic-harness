@@ -71,4 +71,4 @@ flowchart TD
 - **Secret Redaction & Git Hygiene**: Prompt logs strip API key/token patterns before persistence and are gitignored via `.epistemic/.gitignore`.
 - **Immutability & Path Containment**: Existing `.epistemic/raw/` source cards are immutable against overwrites and direct edits; `vault_lint.py` and `changelist_ledger.py` reject paths escaping the workspace root.
 - **Zero Auth-Store Inspection**: Tooling operates strictly on the target workspace and configured IDE MCP endpoints; it never reads or scrapes user AI/CLI credential stores.
-- **Supply-Chain Pinning**: GitHub Actions workflows run with `permissions: contents: read` and pin every third-party action to a full 40-character commit SHA.
+- **Supply-Chain Pinning**: GitHub Actions workflows default to `permissions: contents: read` (granting `contents: write` strictly to the `ci-macos-312.yml` `promote` job after macOS verification passes) and pin every third-party action to a full 40-character commit SHA.

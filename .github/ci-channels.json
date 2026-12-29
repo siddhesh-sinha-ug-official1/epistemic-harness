@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "description": "Independent per-platform verified release channels. macOS promotes via the rolling `macos-verified` Git tag only after ci-macos-312.yml passes.",
+  "channels": {
+    "ubuntu-latest-py310": {
+      "workflow": ".github/workflows/ci-ubuntu-310.yml",
+      "verified_tag": "v0.5.1",
+      "verified_commit": "f80f508f2f7545128d8f4f12b50429c3ff6806ef",
+      "ci_run_id": 52482679009
+    },
+    "ubuntu-latest-py312": {
+      "workflow": ".github/workflows/ci-ubuntu-312.yml",
+      "verified_tag": "v0.5.1",
+      "verified_commit": "f80f508f2f7545128d8f4f12b50429c3ff6806ef",
+      "ci_run_id": 52482679009
+    },
+    "windows-latest-py312": {
+      "workflow": ".github/workflows/ci-windows-312.yml",
+      "verified_tag": "v0.5.1",
+      "verified_commit": "f80f508f2f7545128d8f4f12b50429c3ff6806ef",
+      "ci_run_id": 52482679009
+    },
+    "macos-15-py312": {
+      "workflow": ".github/workflows/ci-macos-312.yml",
+      "channel_tag": "macos-verified",
+      "verified_tag": "v0.5.0",
+      "verified_commit": "e449f1423bb3f8eb546df8de03aa3c01a9b588b9",
+      "ci_run_id": 52476281210,
+      "pending_tag": "v0.5.1"
+    }
+  }
+}

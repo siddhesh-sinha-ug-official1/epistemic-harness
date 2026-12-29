@@ -1,0 +1,40 @@
+name: CI (Windows 3.12)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
+        with:
+          version: "0.17.8"
+          args: check
+
+      - name: Run unit & subprocess test suite
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Run allocator calibration benchmark
+        run: python -B eval/benchmark_allocator.py
+
+      - name: Verify Power-of-10 lint on orchestration runner
+        run: python -B scripts/p10_orchestration_lint.py orchestration/safe_agy_runner.py
+
+      - name: Run cleanroom public-release audit
+        run: python -B scripts/cleanroom_audit.py --root . --profile public-release

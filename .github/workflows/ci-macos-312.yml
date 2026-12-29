@@ -1,0 +1,165 @@
+name: CI (macOS 3.12 Gate)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag to verify (blank = latest vX.Y.Z tag)"
+        required: false
+        default: ""
+        type: string
+      runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-verified-gate
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.pick.outputs.should_run }}
+      target_tag: ${{ steps.pick.outputs.target_tag }}
+      target_sha: ${{ steps.pick.outputs.target_sha }}
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_RUNNER: ${{ inputs.runner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+
+          RUNNER="${INPUT_RUNNER:-macos-15}"
+          case "$RUNNER" in
+            macos-15|macos-26|macos-15-intel|macos-26-intel) ;;
+            *) echo "Invalid runner label: $RUNNER" >&2; exit 1 ;;
+          esac
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            TARGET_TAG="$REF_NAME"
+          elif [ -n "$INPUT_REF" ]; then
+            TARGET_TAG="$INPUT_REF"
+          else
+            TARGET_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+          fi
+
+          if ! printf '%s' "$TARGET_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Target tag must match vX.Y.Z, got: $TARGET_TAG" >&2
+            exit 1
+          fi
+
+          TARGET_SHA="$(git rev-list -n 1 "refs/tags/$TARGET_TAG")"
+          CURRENT_SHA=""
+          if git rev-parse -q --verify "refs/tags/macos-verified" >/dev/null; then
+            CURRENT_SHA="$(git rev-list -n 1 "refs/tags/macos-verified")"
+          fi
+
+          SHOULD_RUN="true"
+          if [ -n "$CURRENT_SHA" ] && [ "$TARGET_SHA" = "$CURRENT_SHA" ]; then
+            echo "macos-verified already points to $TARGET_TAG ($TARGET_SHA); skipping."
+            SHOULD_RUN="false"
+          elif [ -n "$CURRENT_SHA" ] && ! git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA"; then
+            echo "Target $TARGET_TAG ($TARGET_SHA) is not a descendant of macos-verified ($CURRENT_SHA); refusing downgrade."
+            SHOULD_RUN="false"
+          fi
+
+          {
+            echo "should_run=$SHOULD_RUN"
+            echo "target_tag=$TARGET_TAG"
+            echo "target_sha=$TARGET_SHA"
+            echo "runner=$RUNNER"
+          } >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: resolve
+    if: needs.resolve.outputs.should_run == 'true'
+    runs-on: ${{ needs.resolve.outputs.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.target_tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
+        with:
+          version: "0.17.8"
+          args: check
+
+      - name: Run unit & subprocess test suite
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Run allocator calibration benchmark
+        run: python -B eval/benchmark_allocator.py
+
+      - name: Verify Power-of-10 lint on orchestration runner
+        run: python -B scripts/p10_orchestration_lint.py orchestration/safe_agy_runner.py
+
+      - name: Run cleanroom public-release audit
+        run: python -B scripts/cleanroom_audit.py --root . --profile public-release
+
+  promote:
+    needs: [resolve, verify]
+    if: success() && needs.resolve.outputs.should_run == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - env:
+          TARGET_TAG: ${{ needs.resolve.outputs.target_tag }}
+          TARGET_SHA: ${{ needs.resolve.outputs.target_sha }}
+          RUNNER_USED: ${{ needs.resolve.outputs.runner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/macos-verified" >/dev/null; then
+            CURRENT_SHA="$(git rev-list -n 1 "refs/tags/macos-verified")"
+            if ! git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA"; then
+              echo "Refusing non-fast-forward promotion from $CURRENT_SHA to $TARGET_SHA" >&2
+              exit 1
+            fi
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa macos-verified "$TARGET_SHA" -m "macOS CI verified on $RUNNER_USED: $TARGET_TAG ($TARGET_SHA)"
+          git push origin refs/tags/macos-verified --force
+          echo "Promoted macos-verified -> $TARGET_TAG ($TARGET_SHA)"
