@@ -38,3 +38,39 @@ jobs:
 
       - name: Run cleanroom public-release audit
         run: python -B scripts/cleanroom_audit.py --root . --profile public-release
+
+  promote:
+    needs: verify
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: promote-ubuntu-312
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - env:
+          CHANNEL_BRANCH: verified/ubuntu-3.12
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git fetch origin "+refs/heads/$CHANNEL_BRANCH:refs/remotes/origin/$CHANNEL_BRANCH" 2>/dev/null; then
+            CURRENT_SHA="$(git rev-parse "refs/remotes/origin/$CHANNEL_BRANCH")"
+            if [ "$CURRENT_SHA" = "$TARGET_SHA" ]; then
+              echo "$CHANNEL_BRANCH already at $TARGET_SHA."
+              exit 0
+            fi
+            if ! git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA"; then
+              echo "Refusing non-fast-forward update from $CURRENT_SHA to $TARGET_SHA" >&2
+              exit 0
+            fi
+          fi
+          git push origin "$TARGET_SHA:refs/heads/$CHANNEL_BRANCH"
+          echo "Fast-forwarded $CHANNEL_BRANCH -> $TARGET_SHA"

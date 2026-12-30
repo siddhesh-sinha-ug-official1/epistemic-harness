@@ -78,16 +78,18 @@ jobs:
 
           TARGET_SHA="$(git rev-list -n 1 "refs/tags/$TARGET_TAG")"
           CURRENT_SHA=""
-          if git rev-parse -q --verify "refs/tags/macos-verified" >/dev/null; then
+          if git fetch origin "+refs/heads/verified/macos-3.12:refs/remotes/origin/verified/macos-3.12" 2>/dev/null; then
+            CURRENT_SHA="$(git rev-parse "refs/remotes/origin/verified/macos-3.12")"
+          elif git rev-parse -q --verify "refs/tags/macos-verified" >/dev/null; then
             CURRENT_SHA="$(git rev-list -n 1 "refs/tags/macos-verified")"
           fi
 
           SHOULD_RUN="true"
           if [ -n "$CURRENT_SHA" ] && [ "$TARGET_SHA" = "$CURRENT_SHA" ]; then
-            echo "macos-verified already points to $TARGET_TAG ($TARGET_SHA); skipping."
+            echo "verified/macos-3.12 already points to $TARGET_TAG ($TARGET_SHA); skipping."
             SHOULD_RUN="false"
           elif [ -n "$CURRENT_SHA" ] && ! git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA"; then
-            echo "Target $TARGET_TAG ($TARGET_SHA) is not a descendant of macos-verified ($CURRENT_SHA); refusing downgrade."
+            echo "Target $TARGET_TAG ($TARGET_SHA) is not a descendant of verified/macos-3.12 ($CURRENT_SHA); refusing downgrade."
             SHOULD_RUN="false"
           fi
 
@@ -151,15 +153,19 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force origin
-          if git rev-parse -q --verify "refs/tags/macos-verified" >/dev/null; then
+          CURRENT_SHA=""
+          if git fetch origin "+refs/heads/verified/macos-3.12:refs/remotes/origin/verified/macos-3.12" 2>/dev/null; then
+            CURRENT_SHA="$(git rev-parse "refs/remotes/origin/verified/macos-3.12")"
+          elif git rev-parse -q --verify "refs/tags/macos-verified" >/dev/null; then
             CURRENT_SHA="$(git rev-list -n 1 "refs/tags/macos-verified")"
-            if ! git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA"; then
-              echo "Refusing non-fast-forward promotion from $CURRENT_SHA to $TARGET_SHA" >&2
-              exit 1
-            fi
+          fi
+          if [ -n "$CURRENT_SHA" ] && ! git merge-base --is-ancestor "$CURRENT_SHA" "$TARGET_SHA"; then
+            echo "Refusing non-fast-forward promotion from $CURRENT_SHA to $TARGET_SHA" >&2
+            exit 1
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git push origin "$TARGET_SHA:refs/heads/verified/macos-3.12"
           git tag -fa macos-verified "$TARGET_SHA" -m "macOS CI verified on $RUNNER_USED: $TARGET_TAG ($TARGET_SHA)"
           git push origin refs/tags/macos-verified --force
-          echo "Promoted macos-verified -> $TARGET_TAG ($TARGET_SHA)"
+          echo "Fast-forwarded verified/macos-3.12 and macos-verified -> $TARGET_TAG ($TARGET_SHA)"
