@@ -81,21 +81,22 @@ epistemic-harness/
 
 ---
 
-## Platform Verified Channels
+## Platform Verified Branches
 
-Each platform target has its own independent CI workflow so hosted macOS runner capacity queues never block Linux/Windows checks or promote an unverified macOS release:
+Each platform target has its own independent CI workflow and rolling **`verified/*` Git branch** that fast-forwards strictly after that platform's checks pass — so hosted macOS runner queues never block Linux/Windows branches or move macOS onto an unverified release:
 
-| Platform Target | Workflow | Verified Channel / Tag | Notes |
+| Platform Target | Workflow | Rolling Branch | Current Verified Commit / Tag |
 | :--- | :--- | :--- | :--- |
-| **Ubuntu (Python 3.10)** | `ci-ubuntu-310.yml` | `v0.5.1` (`main`) | Runs on every push & PR |
-| **Ubuntu (Python 3.12)** | `ci-ubuntu-312.yml` | `v0.5.1` (`main`) | Runs on every push & PR |
-| **Windows (Python 3.12)** | `ci-windows-312.yml` | `v0.5.1` (`main`) | Runs on every push & PR |
-| **macOS (Python 3.12)** | `ci-macos-312.yml` | `macos-verified` (`v0.5.0`) | Advances to `v0.5.1` automatically only after `ci-macos-312.yml` passes (`schedule` / `workflow_dispatch` / release tag) |
+| **Ubuntu (Python 3.10)** | `ci-ubuntu-310.yml` | `verified/ubuntu-3.10` | `v0.5.1` (`main` @ `ff94e2e`) |
+| **Ubuntu (Python 3.12)** | `ci-ubuntu-312.yml` | `verified/ubuntu-3.12` | `v0.5.1` (`main` @ `ff94e2e`) |
+| **Windows (Python 3.12)** | `ci-windows-312.yml` | `verified/windows-3.12` | `v0.5.1` (`main` @ `ff94e2e`) |
+| **macOS (Python 3.12)** | `ci-macos-312.yml` | `verified/macos-3.12` | `v0.5.0` (`e449f14`, tag `macos-verified`) — advances to `v0.5.1` once `ci-macos-312.yml` passes |
 
-To pull the latest **macOS-CI-verified** release instead of `main`:
+Pull the latest **CI-verified** branch for any platform:
 
 ```bash
-git clone --branch macos-verified https://github.com/siddhesh-sinha-ug-official1/epistemic-harness.git
+git clone --branch verified/macos-3.12 https://github.com/siddhesh-sinha-ug-official1/epistemic-harness.git
+# Or: verified/ubuntu-3.10 | verified/ubuntu-3.12 | verified/windows-3.12
 ```
 
 Machine-readable channel metadata lives in [`.github/ci-channels.json`](.github/ci-channels.json).

@@ -6,7 +6,7 @@ All notable changes to Epistemic Harness are documented here in [Keep a Changelo
 
 ### Changed
 - Split the monolithic `.github/workflows/ci.yml` matrix into 4 independent SHA-pinned platform workflows (`ci-ubuntu-310.yml`, `ci-ubuntu-312.yml`, `ci-windows-312.yml`, `ci-macos-312.yml`) with `.github/ci-channels.json`.
-- Gated macOS behind a rolling `macos-verified` Git tag (currently pinned to `v0.5.0`, the last verified macOS run); `ci-macos-312.yml` verifies pending `vX.Y.Z` tags on `tags: v*.*.*`, every 6 hours, or via `workflow_dispatch` (selectable `macos-15`/`macos-26`/`macos-15-intel`/`macos-26-intel`) and fast-forwards `macos-verified` strictly after `verify` succeeds.
+- Added rolling fast-forward-only `verified/*` branches (`verified/ubuntu-3.10`, `verified/ubuntu-3.12`, `verified/windows-3.12`, `verified/macos-3.12`): each platform workflow automatically fast-forwards its own branch on pass (with `verified/macos-3.12` initialized at `v0.5.0` / `e449f14` and synced alongside `refs/tags/macos-verified`).
 
 ## [0.5.1] - 2026-12-29
 
